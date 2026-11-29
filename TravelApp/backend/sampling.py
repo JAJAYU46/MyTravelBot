@@ -1,0 +1,182 @@
+import io
+import json
+import math
+from collections import defaultdict
+from itertools import zip_longest
+from pathlib import Path
+from subprocess import SubprocessError
+from uuid import uuid4
+from threading import BoundedSemaphore
+
+import numpy as np
+from PIL import Image, ImageOps
+
+from .core import command, executable
+from .media import chronology, signature
+
+ANALYSIS_VERSION = 2
+THUMBNAIL_SLOTS = BoundedSemaphore(3)
+
+
+def cached(store, item, module, version, compute, force=False):
+    key = signature(item, version)
+    if not force:
+        with store.db() as db:
+            row = db.execute("SELECT result FROM analysis WHERE media=? AND module=? AND signature=?",
+                             (item["id"], module, key)).fetchone()
+        if row:
+            return json.loads(row["result"])
+    result = compute()
+    with store.db() as db:
+        db.execute("INSERT OR REPLACE INTO analysis VALUES (?,?,?,?)",
+                   (item["id"], module, key, json.dumps(result, allow_nan=False)))
+    return result
+
+
+def open_frame(path, kind, time_ms=0, resolution=360):
+    if kind == "image":
+        with Image.open(path) as image:
+            return ImageOps.exif_transpose(image).convert("RGB")
+    data = command([executable("ffmpeg"), "-v", "error", "-ss", f"{time_ms / 1000:.3f}", "-i", str(path),
+                    "-frames:v", "1", "-vf", f"scale={resolution}:{resolution}:force_original_aspect_ratio=decrease",
+                    "-an", "-threads", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"], 30)
+    with Image.open(io.BytesIO(data)) as image:
+        return image.convert("RGB")
+
+
+def thumbnail(store, item, time_ms=0):
+    key = signature(item, ("thumbnail-v2", time_ms))
+    target = store.cache / "thumbnails" / f"{key}.jpg"
+    if not target.is_file():
+        with THUMBNAIL_SLOTS:
+            if target.is_file():
+                return target
+            image = open_frame(item["path"], item["kind"], time_ms)
+        image.thumbnail((420, 300))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(f"{key}-{uuid4().hex}.tmp")
+        try:
+            image.save(temporary, "JPEG", quality=82)
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return target
+
+
+def metrics(image):
+    small = ImageOps.grayscale(image).resize((160, 160))
+    grey = np.asarray(small, dtype=np.float32)
+    laplace = 4 * grey[1:-1, 1:-1] - grey[1:-1, 2:] - grey[1:-1, :-2] - grey[2:, 1:-1] - grey[:-2, 1:-1]
+    sharpness = min(1.0, math.log1p(float(laplace.var())) / 8)
+    clipped = float(np.mean((grey < 12) | (grey > 245)))
+    exposure = max(0.0, 1 - abs(float(grey.mean()) - 128) / 160 - clipped * .45)
+    hash_array = np.asarray(small.resize((9, 8)))
+    bits = (hash_array[:, 1:] > hash_array[:, :-1]).ravel()
+    hash_value = int.from_bytes(np.packbits(bits).tobytes(), "big")
+    thirds = grey[38:122, 38:122]
+    composition = min(1.0, float(thirds.std()) / 65)
+    return {"sharpness": sharpness, "exposure": exposure, "composition": composition,
+            "quality": .6 * sharpness + .3 * exposure + .1 * composition, "hash": f"{hash_value:016x}"}
+
+
+def distance(a, b):
+    return (int(a, 16) ^ int(b, 16)).bit_count()
+
+
+def analyze(store, item, force=False, checkpoint=lambda: None):
+    def measure():
+        if item["kind"] == "image":
+            image = open_frame(item["path"], "image")
+            return {**metrics(image), "highlights": []}
+        duration = item["duration_ms"]
+        sample_times = np.unique(np.linspace(0, max(0, duration - min(550, duration // 3)),
+                                             min(8, max(2, math.ceil(duration / 2500))), dtype=int))
+        highlights, previous = [], None
+        for time in sample_times:
+            checkpoint()
+            image = open_frame(item["path"], "video", int(time))
+            score = metrics(image)
+            surface = np.asarray(image.resize((48, 48)), dtype=np.float32)
+            motion = float(np.abs(surface - previous).mean()) / 255 if previous is not None else 0
+            start = max(0, int(time) - 650)
+            end = min(duration, start + 4500)
+            highlights.append({**score, "source_id": item["id"], "path": item["path"],
+                               "start_ms": start, "end_ms": end, "frame_ms": int(time),
+                               "duration_ms": end - start, "motion": motion, "scene_change": motion > .23,
+                               "quality": .88 * score["quality"] + .12 * min(1, motion * 3),
+                               "analysis_version": ANALYSIS_VERSION})
+            previous = surface
+        distinct = []
+        for candidate in sorted(highlights, key=lambda x: x["quality"], reverse=True):
+            if all(distance(candidate["hash"], seen["hash"]) > 5 and
+                   abs(candidate["start_ms"] - seen["start_ms"]) > 700 for seen in distinct):
+                distinct.append(candidate)
+        return {**distinct[0], "highlights": distinct[:4]}
+    return cached(store, item, "fast", ANALYSIS_VERSION, measure, force)
+
+
+def analyze_library(store, items, force=False, report=lambda *args: None, *, start=0, total=None):
+    result, errors = [], []
+    total = total if total is not None else len(items)
+    for index, item in enumerate(items, start):
+        report(index, total, f"Analyzing {Path(item['path']).name}")
+        try:
+            analysis = analyze(store, item, force, lambda: report(index, total, None))
+            result.append({**item, "analysis": analysis})
+        except (ValueError, OSError, RuntimeError, SubprocessError, Image.DecompressionBombError) as error:
+            errors.append({"path": item["path"], "error": str(error)})
+    return result, errors
+
+
+def select(items, count, policy="film", preferences=None, seed=0):
+    if not items:
+        return []
+    from .smart import semantic_duplicate
+
+    preferences = preferences or {}
+    pinned = set(preferences.get("pinned", []))
+    excluded = set(preferences.get("excluded", []))
+    count = max(1, count)
+    selected = [item for item in items if item["id"] in pinned - excluded]
+    groups = defaultdict(list)
+    for item in items:
+        if item["id"] not in excluded | pinned:
+            groups[item["day"], item["event"]].append(item)
+    for group in groups.values():
+        def priority(item):
+            analysis = item["analysis"]
+            value = analysis["quality"]
+            if policy == "book":
+                value += .17 * analysis["composition"] + .12 * min(1, item["width"] * item["height"] / 8_000_000)
+                value += .25 if item["kind"] == "image" else -.25
+            elif item["kind"] == "video":
+                value += .13
+            if seed:
+                value += np.random.default_rng((int(item["id"][:12], 16) + seed) % (2**63)).uniform(0, .19)
+            return value
+        group.sort(key=priority, reverse=True)
+    ordered_groups = list(groups.values())
+    slots = count - len(selected)
+    if 0 < slots < len(ordered_groups):
+        if slots == 1:
+            sampled = [len(ordered_groups) // 2]
+        else:
+            sampled = [round(index * (len(ordered_groups) - 1) / (slots - 1)) for index in range(slots)]
+        selected_groups = set(sampled)
+        ordered_groups = [ordered_groups[index] for index in sampled] + [
+            group for index, group in enumerate(ordered_groups) if index not in selected_groups]
+    deferred = []
+    for round_items in zip_longest(*ordered_groups):
+        for item in round_items:
+            if item is None or len(selected) >= count:
+                continue
+            duplicate = any((distance(item["analysis"]["hash"], other["analysis"]["hash"]) <= 5 or
+                             semantic_duplicate(item, other)) for other in selected
+                            if item["day"] == other["day"] and item["event"] == other["event"])
+            if duplicate:
+                deferred.append(item)
+            else:
+                selected.append(item)
+    if policy == "film" and len(selected) < count:
+        selected.extend(deferred[:count - len(selected)])
+    return sorted(selected, key=chronology)

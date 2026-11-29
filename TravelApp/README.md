@@ -1,0 +1,75 @@
+# TravelApp
+
+TravelApp is a local desktop studio for organizing travel media, editing a music-driven film, and making an editable, printable photobook. It runs on CPU and stores your files and edits on your computer.
+
+## Install and launch
+
+Install Python 3.11 or newer and Node.js 22 or newer. On Windows, pywebview uses the Microsoft Edge WebView2 Runtime. Run these commands from the TravelApp directory in PowerShell.
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm.cmd --prefix frontend ci
+npm.cmd --prefix frontend run build
+```
+
+Launch with `.\.venv\Scripts\python.exe run.py` after setup. On other platforms, use the virtual environment’s Python. Add `--browser` to run in a standard browser on loopback, without the native file picker.
+
+The dependencies provide PyAV and an FFmpeg binary on common platforms. An installed `ffprobe` takes precedence for metadata. Set `ffmpeg`, `ffprobe`, or `exiftool` in a local `config.json` to use specific binaries. Copy [config.example.json](config.example.json) to get started. ExifTool adds metadata when available. PDF export uses ReportLab directly and does not require an office suite. Dependency installation may require internet access. Media processing runs offline.
+
+## Projects and media
+
+1. In **Projects**, enter a trip name and create the project. Use **Open saved JSON** to import a portable film or book. Use **Duplicate** for an independent copy or **Save project as** to name the copy.
+2. In **Media library**, select one or more folders. A selected parent includes its descendants. **Add local folder** extends the list beyond `TravelMedia`. **Selected scope** shows exactly which source folders will be scanned.
+3. Choose **Scan folders**. Browse by date, hour, source folder, or GPS area. A media card opens its capture timestamp, available metadata timestamps, and sampling preferences. **Pin**, **Exclude**, and **Restore to sampling** apply to the current project.
+4. For a capture correction, enter an ISO date and time such as `2026-01-03T14:25:00+01:00` or a local value such as `2026-01-03T14:25:00`. A manual correction persists in the shared media index. Instagram sidecar publication times and filesystem dates are listed separately from capture times. A file with no reliable capture date stays in **Unknown capture time**.
+
+Photos and videos can share folders. The mandatory extensions match case-insensitively, and media decoding verifies the file type. For known offset times, sort order uses UTC while the display preserves the original timestamp. Offset-free values keep their recorded local clock. Source folders are read-only. The app rejects a source scope that overlaps its generated storage, and the export destination ust be outside all registered source folders.
+
+## Music and film
+
+1. Choose a local music file in **Film editor**. Use the player or click and drag on the waveform to seek. Drag the trim handles or enter start and end seconds with millisecond precision. The resulting film duration is the difference between those two values.
+2. Choose **Cinematic**, **Dynamic**, or **Diary**, then **Auto generate**. Diary can mix source ambience under the music. The film preserves capture order and distributes shots across events. Cuts are adjusted toward useful onsets within each style’s pacing range.
+3. Select or drag timeline shots. Use **Replace**, **Insert after**, or **Delete clip** to change sources. Edit the source range, clip duration, title, framing, or transition. Clip duration changes share time with the adjacent shot. Beat snapping is optional. A source range shorter than its visual slot holds the final frame. **Undo** and **Redo** apply to the current editor session.
+4. **Resample unlocked clips** reuses analysis and keeps the locked shots and removed-source choices. Neighboring shots affected by manual timing and reordered shots are locked automatically. Use the checkbox to unlock a shot.
+5. Use **Build playback preview** for a cached 640-pixel preview. The timeline displays source thumbnails while editing. Use **Save JSON** to save immediately or **Save as** to write a portable `.travel.json` file. Edits autosave in the workspace. If media has moved, open the project and use **Relink sources** to map a previous folder to a new folder with the same relative paths.
+
+## Photobook
+
+Open **Photobook**, set the book title, approximate page count, density, chapter grouping, theme, and A4 or A5 page format, then choose **Generate photobook**. The book uses its own sampling policy and works without music. When photographs are scarce, it can use a frame from a travel video. It uses capture dates, source folder labels, and optional GPS where available.
+
+Select a page to edit its title, caption, template, colors, or photo crop. Use the page strip to reorder pages, or use **Move up** and **Move down**. **Save JSON** saves immediately and **Save as** writes a portable `.book.json`. PPTX exports contain editable photo objects, captions, titles, and backgrounds. PDF uses the same physical page geometry and source images. External PowerPoint edits are independent of the TravelApp edit.
+
+## Export
+
+Choose **Video + Travel Book**, **Video only**, **Travel Book only**, **PDF only**, or **PowerPoint only**. Each export uses the saved edits and writes into a uniquely named subfolder of the chosen destination. The default is `output/`. A successful film export uses H.264 and AAC at 1920 × 1080 by default. Film duration is quantized to the configured output frame rate. Open the export folder from the history.
+
+Long scans, analysis, preview renders, and exports use a bounded background queue. Progress, errors, cancellation, and interrupted-job retry information appear in the workspace. Completed outputs are recorded individually, including if a later stage fails. Cancelling analysis retains completed cache records.
+
+## Fast Mode, Smart Mode, and caching
+
+Fast Mode uses local image sharpness, exposure, contrast, perceptual hashes, temporal groups, and sparse video scene/motion measurements. Pillow and NumPy provide the image and music analysis so the base installation can stay small. FFmpeg supplies sparse video frames and encodes the final film. The initial scan reads container and camera metadata without decoding video footage. SQLite stores media records, project membership, manual corrections, analysis references, job state, and export history. The editable definitions live in separate JSON files. Draft 2020-12 reference schemas are under [schemas](schemas).
+
+Rescans reuse metadata when the canonical path, file size, modification time, and metadata version match. Analysis also checks a module version. Different projects share valid analysis. **Reanalyze** rebuilds analysis for the current scope in the chosen mode. **Resample** changes the current selection with a new seed and reuses the measurements. **Export** renders the saved edit directly.
+
+Smart Mode is optional. Install `onnxruntime` into the same Python environment and set `smart_model` in `config.json` to the path of a compatible local model. TravelApp does not fetch models. The model expects a single float32 NCHW RGB input normalized with ImageNet mean and standard deviation, a dynamic batch dimension or a fixed batch of one, and a per-image output of 2–8192 features. The first output is the default embedding and classification output. For multi-output models configure `smart_embedding_output` and `smart_classification_output`. Supply ordered `smart_labels` or point `smart_labels_file` to a UTF-8 text file with one label per line. Set `smart_batch_size` from 1–16 for a dynamic batch. The CPU runtime caches model output by model digest, output selection, labels, source signature, and algorithm version. Similarity can diversify sampling and suggest an existing event for unknown videos. Suggestions never change the verified capture timestamp. A missing or incompatible model falls back to Fast Mode.
+
+To opt in with a known model, download MobileNetV2 and the matching ImageNet class list to `data/models`. Set `smart_model` to `data/models/mobilenetv2-12.onnx` and `smart_labels_file` to `data/models/synset.txt`. These are separate setup downloads. The app reads both files locally. [ONNX Model Zoo MobileNetV2](https://huggingface.co/onnxmodelzoo/mobilenetv2-12) · [ImageNet class list](https://github.com/onnx/models/blob/main/validated/vision/classification/synset.txt)
+
+## Architecture and validation
+
+- `backend/media.py` and `backend/core.py` manage source discovery, timestamps, project scope, storage, and migrations.
+- `backend/sampling.py`, `backend/film.py`, `backend/smart.py`, and `backend/book.py` analyze media and create or render edits.
+- `backend/studio.py` coordinates portable JSON, relinking, and exports. FastAPI and the background worker expose local operations to the React frontend. `run.py` starts the desktop host.
+- Run `.\.venv\Scripts\python.exe -m pip install pypdf onnx` to install test-only readers and the optional Smart Mode test model builder. Install `onnxruntime` as above to enable the CPU test.
+- Run the automated suite with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`.
+- Run `.\.venv\Scripts\python.exe -m tests.e2e_actual` with the supplied travel collection. This writes validation exports and a generated test soundtrack under `output/validation/`. It uses a disposable index and checks that source file paths, sizes, and modification times remain unchanged.
+- Run `node tests/ui-smoke.cjs` against a local server on port 8765 after installing Playwright and Chromium. Override `TRAVELAPP_URL`, `TRAVELAPP_PLAYWRIGHT`, or `TRAVELAPP_CHROME` for local runtime paths. The smoke test uses the supplied Norway subfolder. To check the native window against the same server, run `.\.venv\Scripts\python.exe -m tests.native_smoke`.
+
+See [VALIDATION.md](VALIDATION.md) for recorded results and remaining verification.
+
+## Known limitations
+
+Sparse video analysis can miss a brief highlight between sampled frames. Scenes and motion are heuristics in Fast Mode. Smart Mode quality depends on the model and label set that you install. Cover or spread counts can differ from the requested estimate when protecting event groupings or working with a small selection. Preview uses reduced resolution and on-demand rendering. The desktop editor does not import edits made externally to PPTX. Default PDF fonts suit Latin-script text. For other scripts, configure suitable regular and bold TrueType font files for PDF export.
+
+Future improvements include per-shot preview caching, adaptive scene sampling for long clips, and a travel-specific ONNX model comparison.

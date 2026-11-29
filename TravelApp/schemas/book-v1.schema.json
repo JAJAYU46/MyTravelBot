@@ -1,0 +1,209 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:travelapp:book:1",
+  "title": "TravelApp photobook v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "project_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "folders": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kind": {
+      "const": "book"
+    },
+    "book_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "size_mm": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "integer",
+          "minimum": 1
+        }
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "pages": {
+          "type": "integer",
+          "minimum": 3
+        },
+        "density": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "size": {
+          "enum": [
+            "A4",
+            "A5"
+          ]
+        },
+        "orientation": {
+          "enum": [
+            "landscape",
+            "portrait"
+          ]
+        },
+        "font": {
+          "enum": [
+            "sans",
+            "serif"
+          ]
+        },
+        "theme": {
+          "enum": [
+            "Alpine",
+            "Sand",
+            "Midnight"
+          ]
+        },
+        "grouping": {
+          "enum": [
+            "date",
+            "folder",
+            "none"
+          ]
+        },
+        "captions": {
+          "type": "boolean"
+        },
+        "coordinates": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "title",
+        "size",
+        "orientation"
+      ]
+    },
+    "pages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "template": {
+            "enum": [
+              "cover",
+              "chapter",
+              "single",
+              "pair",
+              "grid",
+              "closing"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "caption": {
+            "type": "string"
+          },
+          "background": {
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "type": "string"
+          },
+          "color": {
+            "pattern": "^#[0-9A-Fa-f]{6}$",
+            "type": "string"
+          },
+          "photos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "media_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "path": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "kind": {
+                  "enum": [
+                    "image",
+                    "video"
+                  ]
+                },
+                "frame_ms": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "crop_x": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "crop_y": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "fit": {
+                  "enum": [
+                    "fit",
+                    "crop"
+                  ]
+                }
+              },
+              "required": [
+                "media_id",
+                "path",
+                "kind",
+                "frame_ms",
+                "crop_x",
+                "crop_y",
+                "fit"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id",
+          "template",
+          "title",
+          "caption",
+          "background",
+          "color",
+          "photos"
+        ]
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "project_id",
+    "folders",
+    "kind",
+    "book_id",
+    "size_mm",
+    "settings",
+    "pages"
+  ]
+}

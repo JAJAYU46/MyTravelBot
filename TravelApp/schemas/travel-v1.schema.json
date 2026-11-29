@@ -1,0 +1,236 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:travelapp:travel:1",
+  "title": "TravelApp film v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "project_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "folders": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kind": {
+      "const": "travel"
+    },
+    "music": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "length_ms": {
+          "type": "integer",
+          "minimum": 100
+        },
+        "start_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_ms": {
+          "type": "integer",
+          "minimum": 100
+        },
+        "waveform": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      },
+      "required": [
+        "path",
+        "length_ms",
+        "start_ms",
+        "end_ms"
+      ]
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 100
+    },
+    "style": {
+      "enum": [
+        "Cinematic",
+        "Dynamic",
+        "Diary"
+      ]
+    },
+    "clips": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "media_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "video"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "timeline_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "source_in_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "source_out_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fit": {
+            "enum": [
+              "fit",
+              "crop",
+              "blur"
+            ]
+          },
+          "transition": {
+            "enum": [
+              "cut",
+              "soft"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "motion": {
+            "type": "boolean"
+          },
+          "locked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "media_id",
+          "path",
+          "kind",
+          "id",
+          "timeline_ms",
+          "duration_ms",
+          "source_in_ms",
+          "source_out_ms",
+          "fit",
+          "transition",
+          "title"
+        ]
+      },
+      "minItems": 1
+    },
+    "snap": {
+      "type": "boolean"
+    },
+    "seed": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "omitted_media_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "audio_analysis": {
+      "type": "object",
+      "properties": {
+        "beats": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "energy": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "onset": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "tempo": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "beats",
+        "energy",
+        "tempo"
+      ]
+    },
+    "render": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 64
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 64
+        },
+        "fps": {
+          "type": "integer",
+          "minimum": 12
+        },
+        "ambient": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "fps"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "project_id",
+    "folders",
+    "kind",
+    "music",
+    "duration_ms",
+    "style",
+    "clips",
+    "snap",
+    "seed",
+    "audio_analysis",
+    "render"
+  ]
+}

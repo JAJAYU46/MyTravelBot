@@ -1,0 +1,203 @@
+import json
+import re
+from pathlib import Path
+from threading import RLock
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
+from .book import export_book, generate_book, validate_book
+from .core import atomic_json, canon, inside
+from .film import generate_film, preview_key, render_film, validate_film
+from .media import media_rows, scan
+from .sampling import analyze_library
+from .smart import enhance
+
+
+def validate_edit(body):
+    if not isinstance(body, dict) or type(body.get("schema_version")) is not int or body["schema_version"] != 1:
+        raise ValueError("Unsupported edit schema version.")
+    if not isinstance(body.get("folders"), list) or any(not isinstance(path, str) for path in body["folders"]):
+        raise ValueError("An editable project requires a list of source folders.")
+    if body.get("kind") == "travel":
+        return validate_film(body)
+    if body.get("kind") == "book":
+        return validate_book(body)
+    raise ValueError("Open a TravelApp .travel.json or .book.json file.")
+
+
+def references(edit):
+    return edit["clips"] if edit["kind"] == "travel" else [photo for page in edit["pages"] for photo in page["photos"]]
+
+
+class Studio:
+    def __init__(self, store):
+        self.store = store
+        self.lock = RLock()
+
+    def load(self, project, kind):
+        self.store.project(project)
+        path = self.store.edit_path(project, kind)
+        if path.is_file():
+            return validate_edit(json.loads(path.read_text(encoding="utf-8")))
+
+    def save(self, project, edit, destination=None):
+        with self.lock:
+            state = self.store.project(project)
+            edit["project_id"], edit["folders"] = project, state["folders"]
+            validate_edit(edit)
+            internal = self.store.edit_path(project, edit["kind"])
+            external = self.store.protect(destination) if destination else None
+            if external and not external.name.lower().endswith(f".{edit['kind']}.json"):
+                raise ValueError(f"Use the .{edit['kind']}.json extension.")
+            if external and external.exists():
+                raise ValueError("A file already exists at this destination. Use a new name for Save As.")
+            if edit["kind"] == "travel":
+                self.store.project(project, settings={"music_path": edit["music"]["path"]})
+            atomic_json(internal, edit)
+            if external:
+                atomic_json(external, edit, exclusive=True)
+            return edit
+
+    def import_edit(self, path, project=None):
+        path = Path(path)
+        with path.open(encoding="utf-8-sig") as file:
+            edit = validate_edit(json.load(file))
+        paths = [str(Path(ref["path"]).expanduser().resolve().parent) for ref in references(edit)]
+        folders = self.store.source_folders([*edit["folders"], *paths])
+        if project:
+            state = self.store.project(project)
+            folders = self.store.source_folders([*state["folders"], *folders])
+            project = self.store.project(project, folders=folders)
+        else:
+            project = self.store.project(name=path.name.rsplit(".", 2)[0], folders=folders)
+        return project, self.save(project["id"], edit)
+
+    def relink(self, project, old_root, new_root):
+        store = self.store
+        new_root = Path(new_root).expanduser().resolve(strict=True)
+        if not new_root.is_dir():
+            raise ValueError("Pick a replacement folder.")
+        old_root = Path(old_root).expanduser().resolve()
+        state = store.project(project)
+        edits = [edit for kind in ("travel", "book") if (edit := self.load(project, kind))]
+        replacement = {str(old_root): str(new_root)}
+        for edit in edits:
+            for ref in references(edit) + ([edit["music"]] if edit["kind"] == "travel" else []):
+                old = Path(ref["path"])
+                if inside(old, old_root):
+                    new = new_root / old.expanduser().resolve().relative_to(old_root)
+                    if inside(new, new_root) and new.is_file():
+                        replacement[ref["path"]] = str(new)
+        if len(replacement) == 1:
+            raise ValueError("No source paths matched. Keep the same relative file names in the replacement folder.")
+        store.project(project, folders=[folder for folder in state["folders"] if not inside(folder, old_root)] + [str(new_root)])
+        for edit in edits:
+            for ref in references(edit) + ([edit["music"]] if edit["kind"] == "travel" else []):
+                old = ref["path"]
+                if old in replacement:
+                    ref["path"] = replacement[old]
+                    if "media_id" in ref:
+                        ref["media_id"] = uuid5(NAMESPACE_URL, canon(ref["path"])).hex
+            self.save(project, edit)
+        return {"relinked": len(replacement) - 1}
+
+    def media_reference(self, project, media_id):
+        edits = [self.load(project, kind) for kind in ("travel", "book")]
+        for edit in filter(None, edits):
+            for ref in references(edit):
+                if ref["media_id"] == media_id and Path(ref["path"]).is_file():
+                    stat = Path(ref["path"]).stat()
+                    return {**ref, "id": media_id, "size": stat.st_size, "mtime": stat.st_mtime_ns}
+        return None
+
+    def missing(self, project):
+        paths = set()
+        for kind in ("travel", "book"):
+            edit = self.load(project, kind)
+            if edit:
+                refs = references(edit) + ([edit["music"]] if kind == "travel" else [])
+                paths.update(ref["path"] for ref in refs if not Path(ref["path"]).is_file())
+        return sorted(paths)
+
+    def available(self, project):
+        return [row for row in media_rows(self.store, project) if row["kind"] and not row["missing"]]
+
+    def analyzed(self, project, options, report):
+        items, errors = analyze_library(self.store, self.available(project), options.get("force", False), report)
+        warnings = [f"{Path(error['path']).name} · {error['error']}" for error in errors]
+        if options.get("mode") == "smart":
+            items, smart_warnings = enhance(self.store, items, options.get("force", False), report)
+            warnings += smart_warnings
+        return items, warnings
+
+    def necessary(self, project, kind):
+        edit = self.load(project, kind)
+        if edit is None:
+            raise ValueError(f"Generate or open an editable {'film' if kind == 'travel' else 'photobook'} first.")
+        return edit
+
+    def task(self, project, action, options, report):
+        store = self.store
+        state = store.project(project)
+        if action == "scan":
+            return scan(store, project, report)
+        if action in ("analyze", "film", "book"):
+            items, warnings = self.analyzed(project, options, report)
+            result = {"warnings": warnings, "analyzed": len(items),
+                      "suggestions": {item["id"]: item["suggestion"] for item in items if "suggestion" in item}}
+            if options.get("mode") == "smart":
+                result["scene_labels"] = {item["id"]: item["smart"]["labels"] for item in items
+                                          if item.get("smart", {}).get("labels")}
+                store.project(project, settings={"suggestions": result["suggestions"], "scene_labels": result["scene_labels"]})
+            if action == "film":
+                previous = self.load(project, "travel") if options.get("resample") else None
+                seed = (previous.get("seed", 0) + 1) if previous else 0
+                generated = generate_film(state, items, options["music"], options["style"], seed, previous,
+                                          options.get("ambient", False))
+                if previous:
+                    generated["render"] = {**previous["render"], "ambient": options.get("ambient", False)}
+                    generated["snap"] = previous.get("snap", True)
+                result["edit"] = self.save(project, generated)
+            if action == "book":
+                result["edit"] = self.save(project, generate_book(state, items, options["settings"]))
+            return result
+        if action == "preview":
+            edit = self.necessary(project, "travel")
+            key = preview_key(edit)
+            target = store.cache / "previews" / f"{key}.mp4"
+            if not target.exists():
+                render_film(edit, target, store.cache, report, preview=True)
+            return {"preview": f"/api/preview/{key}"}
+        if action != "export":
+            raise ValueError("Unknown processing action.")
+        mode = options.get("mode", "combined")
+        formats = {"combined": ["mp4", "pptx", "pdf"], "video": ["mp4"], "book": ["pptx", "pdf"],
+                   "pptx": ["pptx"], "pdf": ["pdf"]}.get(mode)
+        if not formats:
+            raise ValueError("Choose a supported export mode.")
+        film = self.necessary(project, "travel") if "mp4" in formats else None
+        book = self.necessary(project, "book") if len(formats) > int(film is not None) else None
+        name = re.sub(r"[^\w-]+", "_", state["name"]).strip("_")[:80] or "Trip"
+        parent = store.protect(options.get("destination") or store.output)
+        if mode in ("combined", "video", "book") or options.get("remember"):
+            store.project(project, settings={"export_settings": {"mode": mode, "destination": str(parent)}})
+        folder = store.protect(parent / f"{name}_{uuid4().hex[:8]}")
+        folder.mkdir(parents=True, exist_ok=False)
+        files = []
+        def record(kind, path):
+            with store.db() as db:
+                db.execute("INSERT INTO exports(project,kind,path) VALUES (?,?,?)", (project, kind, str(path)))
+            files.append(str(path))
+        for kind, edit in (("travel", film), ("book", book)):
+            if edit:
+                path = folder / f"{name}.{kind}.json"
+                atomic_json(path, edit)
+                record(f"{kind}.json", path)
+        for index, kind in enumerate(formats):
+            def stage(current, total, message):
+                report(index * 100 + min(100, round(100 * current / max(1, total))), len(formats) * 100, message)
+            if kind == "mp4":
+                path = render_film(film, folder / f"{name}.mp4", store.cache, stage)
+            else:
+                path = export_book(book, kind, folder / f"{name}.book.{kind}", stage)
+            record(kind, path)
+        return {"files": files, "folder": str(folder)}

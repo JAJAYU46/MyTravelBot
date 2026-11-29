@@ -1,0 +1,11 @@
+/.venv/
+/.deps/
+/config.json
+/data/
+/cache/
+/output/
+/frontend/node_modules/
+/frontend/dist/
+__pycache__/
+*.pyc
+/TravelMedia/

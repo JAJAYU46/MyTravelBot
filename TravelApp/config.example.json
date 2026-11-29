@@ -1,0 +1,13 @@
+{
+  "ffmpeg": "",
+  "ffprobe": "",
+  "exiftool": "",
+  "smart_model": "",
+  "smart_labels": [],
+  "smart_labels_file": "",
+  "smart_batch_size": 1,
+  "smart_embedding_output": "",
+  "smart_classification_output": "",
+  "pdf_font": "",
+  "pdf_bold_font": ""
+}
