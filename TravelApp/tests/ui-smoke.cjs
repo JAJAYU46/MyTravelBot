@@ -46,9 +46,8 @@ const { chromium } = require(process.env.TRAVELAPP_PLAYWRIGHT || "playwright");
     await page.screenshot({ path: path.join(cache, "library.png") });
 
     await page.getByRole("button", { name: "Film editor" }).click();
-    await page.getByRole("button", { name: "Choose local music" }).click();
-    await page.getByLabel("Full path to an MP3, WAV, or other local audio file").fill(track);
-    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByLabel("Music file", { exact: true }).fill(track);
+    await page.getByRole("button", { name: "Load music" }).click();
     await page.getByLabel("Trim start (s)").fill("0.500");
     await page.getByLabel("Trim start (s)").press("Tab");
     await page.getByLabel("Trim end (s)").fill("4.500");

@@ -4,7 +4,9 @@ import re
 import subprocess
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from starlette.concurrency import run_in_threadpool
+from uuid import uuid4
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -13,6 +15,7 @@ from .film import audio_info, music_features
 from .jobs import Jobs
 from .media import branches, correction, media_rows
 from .sampling import thumbnail
+from .previews import PreviewPending, indexed_source, source_preview
 from .studio import Studio
 
 
@@ -128,17 +131,69 @@ def create_app(store=None):
             t = min(t, max(0, row["duration_ms"] - 100))
         return FileResponse(thumbnail(store, row, t), media_type="image/jpeg")
 
+    @app.post("/api/projects/{project}/source-preview/{media}")
+    def prepare_source_preview(project: str, media: str, proxy: bool = False):
+        item = indexed_source(store, project, media)
+        if item is None:
+            return JSONResponse({"detail": "This source is outside the active project or unavailable."}, status_code=404)
+        try:
+            source_preview(store, item, proxy, prepare=item["kind"] == "image")
+        except PreviewPending:
+            return {"job": jobs.start(project, "source-preview", {"media": media, "proxy": proxy})["id"]}
+        return {"url": f"/api/projects/{project}/source-preview/{media}?proxy={str(proxy).lower()}"}
+
+    @app.get("/api/projects/{project}/source-preview/{media}")
+    def serve_source_preview(project: str, media: str, proxy: bool = False):
+        item = indexed_source(store, project, media)
+        if item is None:
+            return JSONResponse({"detail": "This source is outside the active project or unavailable."}, status_code=404)
+        path, mime = source_preview(store, item, proxy, prepare=False)
+        return FileResponse(path, media_type=mime)
+
+    def soundtrack(project, path, display_name=None):
+        store.project(project)
+        path = Path(path).expanduser()
+        if not path.is_absolute():
+            path = ROOT / path
+        track = audio_info(path)
+        waveform = music_features(track["path"], 0, track["length_ms"], waveform=True)
+        result = {**track, "waveform": waveform, "start_ms": 0, "end_ms": track["length_ms"]}
+        if display_name:
+            result["display_name"] = display_name
+        store.project(project, settings={"music_path": track["path"], "soundtrack_draft": result})
+        return result
+
     @app.post("/api/projects/{project}/music")
     def music(project: str, body: dict):
+        return soundtrack(project, body["path"])
+
+    @app.post("/api/projects/{project}/music/import")
+    async def import_music(project: str, name: str, request: Request):
         store.project(project)
-        track = audio_info(body["path"])
-        waveform = music_features(track["path"], 0, track["length_ms"], waveform=True)
-        store.project(project, settings={"music_path": track["path"]})
-        return {**track, "waveform": waveform, "start_ms": 0, "end_ms": track["length_ms"]}
+        name = name.replace("\\", "/").rsplit("/", 1)[-1]
+        extension = Path(name).suffix.lower()
+        if extension not in {".mp3", ".wav", ".m4a", ".flac", ".aac", ".ogg", ".opus"}:
+            raise ValueError("Choose an MP3, WAV, M4A, FLAC, AAC, Ogg, or Opus file.")
+        folder = store.data / "music-assets"
+        folder.mkdir(parents=True, exist_ok=True)
+        destination = store.protect(folder / f"{uuid4().hex}{extension}")
+        try:
+            size = 0
+            with destination.open("xb") as output:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > 512 * 1024 * 1024:
+                        raise ValueError("Browser import supports soundtracks up to 512 MB. Enter a path for larger files.")
+                    output.write(chunk)
+            return await run_in_threadpool(soundtrack, project, destination, name)
+        except BaseException:
+            destination.unlink(missing_ok=True)
+            raise
 
     @app.get("/api/projects/{project}/audio")
     def audio(project: str):
-        source = store.project(project)["settings"].get("music_path")
+        settings = store.project(project)["settings"]
+        source = settings.get("soundtrack_draft", {}).get("path") or settings.get("music_path")
         if not source or not Path(source).is_file():
             return JSONResponse({"detail": "Choose an existing music file."}, status_code=404)
         return FileResponse(source)
@@ -180,7 +235,7 @@ def create_app(store=None):
     def recent_jobs(project: str):
         with jobs.lock:
             return [{key: value for key, value in job.items() if key != "result"}
-                    for job in jobs.jobs.values() if job["project"] == project]
+                    for job in jobs.jobs.values() if job["project"] == project and job["action"] != "source-preview"]
 
     @app.post("/api/projects/{project}/jobs/{action}")
     def start_job(project: str, action: str, body: dict):

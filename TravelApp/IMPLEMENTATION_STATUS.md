@@ -1,0 +1,93 @@
+# TravelApp V6 implementation status
+
+The upgrade uses the existing media index, project JSON, film editor, and FFmpeg renderer.
+
+## V6.7 incremental playback preview
+
+Playback previews keep 640px H.264 shot files and optional Diary ambience WAV files in `cache/preview-shots/`. The existing complete preview remains in `cache/previews/`. Keys include source path and file identity, size and timestamps, source range, exact output frame allocation, title, framing, rotation, effective fade, preview dimensions and FPS, and rendering and color versions. The active project, clip ID, and UI-only edit state are independent of shot identity. A renderer change that affects preview output requires a preview or color version bump.
+
+The V6 soft transition fades into one shot from a fixed color. It has no dependency on the neighboring shot. Reordering preserves cache entries when frame counts stay the same. Reordering at a fractional frame boundary can move one output frame between shots and invalidate those shots. Composition uses durations derived from rounded cumulative frame boundaries, and the existing soundtrack trim and optional ambience are muxed afterward. Visual edits can reuse cached ambience.
+
+A cache-wide lock serializes preview builds and prevents duplicate rendering across app instances. Completed artifacts are published atomically and checked for integrity with SHA-256 before reuse. Video format, color tags, frame counts, and audio duration/format are checked at publication as applicable. Cancellation leaves previously completed shots reusable and removes temporary render files. Least-recently-used limits are 1 GiB for shots and ambience and 512 MiB for complete previews. The current preview and files held open by a player can temporarily put the cache above its limit.
+
+### Measured build times
+
+A 21-shot, 10.5-second timeline used the saved V5 validation project and its original travel clips. Timings are wall-clock measurements on this Windows workspace and include the existing preview job’s build work.
+
+| Build | Time | Reused shots | Rendered shots |
+| --- | ---: | ---: | ---: |
+| Cold cache | 108.815 s | 0 | 21 |
+| Same edit | 0.249 s | Complete preview cache hit | 0 |
+| Rotate shot 8 | 8.083 s | 20 | 1 |
+
+Reproduce the benchmark with `python -m tests.benchmark_preview output/validation/Scenario_A_Combined_517a6c8e/Scenario_A_Combined.travel.json --shots 21`. It uses an isolated cache and saves no edits to the original project.
+
+The new regression tests cover cache reuse and selective invalidation, frame rounding, cancellation, overlapping builds, corrupt files, cache eviction, decoded video and audio equivalence with Diary ambience, and independent 1080p export. The existing V6.6 mixed HDR/SDR test exercises the same preview renderer. The Media Library source proxy path is unchanged.
+
+Verification used `python -m unittest discover -s tests -v` (22 passed) and `npm --prefix frontend run build` (passed).
+
+## File-level implementation plan
+
+- Extend `frontend/src/library.tsx` and the existing project-scoped media API with a reusable preview and adjacent-media navigation.
+- Extend the soundtrack input, the pywebview picker, and the existing music route. Store browser-selected audio in app-managed assets.
+- Extend the same film editor with a replacement dialog, per-clip rotation, and a shared source-window editor.
+- Capture baseline evidence through the existing preview and export renderer, then introduce shared source color normalization before framing and transitions.
+- Extend Python and browser regression coverage. Keep V5 project formats and the photobook workflow intact.
+
+## V6.5 baseline evidence
+
+`backend/film.py::render_film` serves both `Studio.task("preview")` and `Studio.task("export")`. Preview used 640 px / ultrafast / CRF 24 and export used 1920 × 1080 / veryfast / CRF 19. Both applied source orientation, scale/framing, FPS and range trimming, `format=yuv420p`, and optional intentional soft fade. Both then stream-copied the concatenated H.264 video while muxing the trimmed soundtrack. The graph never linearized or tone-mapped HDR. V5's still editor preview used an independently decoded thumbnail. V6.1 source playback can also use the browser decoder.
+
+The read-only source inventory contained 186 HEVC clips tagged BT.2020 HLG, 42 SDR HEVC clips, and two SDR H.264 clips. The baseline paired full-range BT.709 SDR `PPNH6607.MP4` with limited-range 10-bit BT.2020 HLG `IMG_0216.MOV`. The latter exposed Dolby Vision RPU and decoded Dolby Vision side data. A separate ffprobe run reported Dolby Vision profile 8 with HLG compatibility ID 4. Both rendered outputs inherited the first shot's full-range BT.709 tags while leaving the HLG shot unconverted. This is a pixel interpretation and stream metadata defect. The matched HLG frames from the two generated outputs differed by only 1.44 RGB code values on average, so this reproduction does not establish a separate preview-versus-export-only defect. Browser interpretation of an HDR original and the user's exact player/project were outside this comparison.
+
+`output/v6-color-baseline/diagnostics.json` records actual commands, probed values, and matched measurements. Compare with the corrected export using `python -m tests.diagnose_v6 corrected`. Verify full-range SDR against its source, confirm HLG and PQ each receive the appropriate transform, and exercise mixed, photo, rotation, and slip rendering through the existing timeline engine.
+
+## Implemented milestones
+
+| Version | Work delivered | Verification |
+| --- | --- | --- |
+| V6.1 | Expandable source previews in the existing Media Library. Selection, metadata, highlighting, and keyboard navigation follow the visible filtered gallery. Large photos and browser-compatible videos are cached on demand. Proxy jobs use the existing queue and can be cancelled when the view closes or changes source. | Project scope, larger photo dimensions, cache reuse, native video playback, and MOV/HEVC proxy playback. Browser also tested timestamp correction, pinning, exclusion, and Escape. |
+| V6.2 | Editable path and Browse controls. The native picker starts in the app-relative Music folder. Browser-selected files are copied into app-managed music assets. | Unicode soundtrack path, browser file selection, cancellation, invalid path handling, waveform loading, trim, and JSON persistence. The native picker directory and filter options were checked in Python. |
+| V6.3 | Visual replacement dialog with chronological focus, search, type and same-day filters, thumbnails, and source playback. Confirmation updates only the selected timeline slot. | Browser tested chronological focus, image and video candidates, cancellation, replacement, and unchanged adjacent shots. |
+| V6.3.2 | Optional per-clip orthogonal rotation relative to the source display orientation. The selected-frame view and film renderer use it. | Tested all four states, EXIF, QuickTime orientation, reset, and JSON reopen. |
+| V6.4 | One source-window editor for existing clips and replacement candidates. Dragging and fine controls move the range at fixed musical timing. | Tested in/out selection, preview of a selected range, drag, fine adjustment, undo/redo, JSON reopen, and the actual slipped frames in exported MP4. |
+| V6.5 | Baseline comparison of the existing render paths. | Captured commands, stream metadata, and matching source, preview, and export frames. |
+| V6.6 | A shared per-source normalization pipeline in source proxies, editor thumbnails, playback preview, and final export. | Tested SDR H.264 full range, SDR HEVC, untagged video, HLG, PQ, JPEG, PNG, and mixed soft transitions. |
+
+## V6.6 correction and results
+
+- BT.709 SDR remains on the SDR branch. Full-range SDR is converted to limited range. Tagged non-709 sources are converted using their published color fields.
+- Signaled HLG and PQ are linearized with CPU zscale and tone-mapped with FFmpeg's Mobius curve before framing, rotation, and fades. When mastering peak is absent, HLG uses its 1,000-nit reference and PQ has headroom for up to 10,000 nits. Unknown transfer uses the conservative SDR branch without tone mapping.
+- Photos are EXIF-oriented and converted from an embedded ICC profile to sRGB when available before video color conversion. The completed video is H.264, yuv420p, limited-range BT.709 with AAC. The renderer keeps project resolution, frame rate, duration, source cut positions, and music timing.
+- Stand-alone ffprobe confirmed both corrected MP4s were H.264 with limited-range BT.709 tags and a 2.400-second duration. It identified the SDR input as full range and the HLG input as limited range with BT.2020 primaries and matrix.
+- The corrected actual SDR frame differed from its source by 1.26 RGB code values on average. Corrected HLG preview and export differed by 1.66 values. The corrected SDR and HLG sample frames were visually inspected. The HLG source-to-SDR difference is expected and was measured separately from preview-to-export agreement.
+- A saved V5 film and photobook reopened in an isolated workspace, rendered a playback preview, and exported MP4, PPTX, PDF, and both JSON edits. File sizes and modification times matched before and after validation for the actual sources referenced in that project.
+
+[Baseline evidence](output/v6-color-baseline/diagnostics.json) · [Corrected evidence](output/v6-color-corrected/diagnostics.json) · [ffprobe output](output/v6-color-corrected/ffprobe.json) · [V5 compatibility exports](output/v6-v5-compatibility/Scenario_A_Combined_3ed63ac1)
+
+## Files and compatibility
+
+Existing app sources changed in `backend/api.py`, `backend/film.py`, `backend/media.py`, `backend/sampling.py`, `backend/studio.py`, `frontend/src/film.tsx`, `frontend/src/library.tsx`, `frontend/src/main.tsx`, `frontend/src/model.ts`, `frontend/src/style.css`, and `run.py`. The existing browser smoke test, README, ignore rules, and travel JSON reference schema were updated.
+
+New app sources are `backend/colors.py`, `backend/previews.py`, `frontend/src/media-preview.tsx`, `frontend/src/replace-media.tsx`, and `frontend/src/source-window.tsx`. New verification sources are `tests/diagnose_v6.py`, `tests/test_color_v6.py`, `tests/test_previews_v6.py`, `tests/v6-ui.cjs`, and `tests/v6_ui_server.py`.
+
+There is no SQLite schema migration or new required package. The version 1 travel JSON schema adds optional `rotation_degrees` and a browser-imported soundtrack display name. A missing rotation means 0°. Slip editing uses the existing `source_in_ms` and `source_out_ms` fields. The book JSON format is unchanged.
+
+## Build and test
+
+| Command | Result |
+| --- | --- |
+| `npm --prefix frontend run build` | Production build passed. |
+| `python -m unittest discover -s tests -v` | All 18 tests passed with the configured test runtime, including V5 film, photo, PDF, PPTX, and project regressions. |
+| `python -m unittest tests.test_color_v6 -v` with stand-alone ffprobe on PATH | All four rendering tests passed again through the ffprobe metadata path. |
+| `python -m tests.diagnose_v6 baseline` | Baseline run captured before color changes. To reproduce it, run the helper against the V5 renderer. |
+| `python -m tests.diagnose_v6 corrected` | Corrected actual-media preview and export completed. |
+| `python -m tests.v6_ui_server --port 8770` with `node tests/v6-ui.cjs` | The Chromium workflow passed against a disposable V5-shaped project. Use `TRAVELAPP_URL` if choosing a different port. |
+
+Launch with `python run.py`, or add `--browser`. See the [README](README.md) for environment setup and Playwright options.
+
+## Known limits
+
+The tested iPhone Dolby Vision source has an HLG-compatible base layer. HDR conversion uses compatible base-layer metadata and omits dynamic Dolby Vision processing. Unsupported Dolby-only profiles can be rejected when their profile or codec tag is available. The exact previously reported project and player combination was unavailable. The measured defect is shared by the V5 generated preview and export when they mix unconverted HDR with SDR.
+
+The native picker test checks its configuration. The stand-alone ffprobe binary used for this report lives under the verification cache and remains optional for normal app operation. Interactive file selection and cancellation were exercised in Chromium. The timeline's existing soft fade behavior is preserved.

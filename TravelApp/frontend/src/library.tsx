@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon } from "./icons";
+import { MediaNavigation, MediaPreview, useMediaKeys } from "./media-preview";
 import { clock, filename, scope, thumbnail, api } from "./model";
 import type { Branch, Media, Pick, Project, Run } from "./model";
 
@@ -29,7 +30,7 @@ function FolderTree({ node, selected, toggle, initial = false }: {
 
 function MediaCard({ row, project, active, choose }: { row: Media; project: string; active: boolean; choose(): void }) {
   const [failed, setFailed] = useState(false);
-  return <button className={"media-card " + (active ? "selected" : "")} onClick={choose} title={row.path}>
+  return <button className={"media-card " + (active ? "selected" : "")} onClick={choose} title={row.path} data-media-id={row.id}>
     <div className="media-image">
       {row.kind && !row.missing && !failed ? <img alt="" loading="lazy" src={thumbnail(project, row.id)} onError={() => setFailed(true)}/> : <Icon name={row.kind === "video" ? "film" : "library"} size={25}/>}
       {row.kind === "video" && <span className="duration-badge"><Icon name="play" size={13}/>{clock(row.duration_ms || 0)}</span>}
@@ -45,7 +46,9 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
   const [groupBy, setGroupBy] = useState("date");
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState("fast");
-  const [focused, setFocused] = useState<Media | null>(null);
+  const [focused, setFocused] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(true);
+  const [sort, setSort] = useState("capture");
   const [time, setTime] = useState("");
   const [limit, setLimit] = useState(36);
   const selected = project.folders;
@@ -60,7 +63,7 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
     return () => { live = false; };
   }, [selected, tree]);
   const preferences = project.settings.preferences || { pinned: [], excluded: [] };
-  const focus = focused ? rows.find(row => row.id === focused.id) || null : null;
+
 
   function toggle(path: string) {
     const exists = selected.some(root => scope(root, path) && scope(path, root));
@@ -77,9 +80,11 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
     if (!selected.some(root => scope(branch.path, root))) await patch({ folders: [...selected, branch.path] });
   }
 
-  const filtered = rows.filter(row => (!query || row.path.toLowerCase().includes(query.toLowerCase())) &&
+  const filtered = rows.filter(row => selected.some(root => scope(row.path, root)) &&
+    (!query || filename(row.path).toLowerCase().includes(query.toLowerCase())) &&
     (filter === "all" || (filter === "unknown" ? !row.capture : filter === "pinned" ? preferences.pinned.includes(row.id) :
       filter === "excluded" ? preferences.excluded.includes(row.id) : row.kind === filter)));
+  if (sort === "name") filtered.sort((a, b) => filename(a.path).localeCompare(filename(b.path)));
   const groups = new Map<string, Media[]>();
   for (const row of filtered.slice(0, limit)) {
     const group = groupBy === "location" ? (row.gps ? row.gps.map(coordinate => coordinate.toFixed(2)).join(", ") : "Unknown location") :
@@ -89,7 +94,17 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
     groups.set(group, [...(groups.get(group) || []), row]);
   }
 
-  const choose = (row: Media) => { setFocused(row); setTime(row.manual || row.capture?.value || ""); };
+  const visible = [...groups.values()].flat();
+  const position = visible.findIndex(row => row.id === focused);
+  const focus = visible[position];
+  useEffect(() => { if (focused && position < 0) setFocused(null); }, [focused, position]);
+  const choose = (row: Media, scroll = false) => {
+    setFocused(row.id); setTime(row.manual || row.capture?.value || ""); setExpanded(true);
+    if (scroll) requestAnimationFrame(() => document.querySelector(
+      '[data-media-id="' + CSS.escape(row.id) + '"]')?.scrollIntoView({ block: "nearest" }));
+  };
+  const move = (step: number) => { if (visible[position + step]) choose(visible[position + step], true); };
+  useMediaKeys(focus ? () => setFocused(null) : null, move);
   async function preference(key: "pinned" | "excluded") {
     if (!focus) return;
     const opposite = key === "pinned" ? "excluded" : "pinned";
@@ -127,6 +142,8 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
           <select aria-label="Filter media" value={filter} onChange={event => {setFilter(event.target.value); setLimit(36);}}>
             <option value="all">All media</option><option value="image">Photos</option><option value="video">Videos</option>
             <option value="unknown">Unknown capture time</option><option value="pinned">Pinned</option><option value="excluded">Excluded</option></select>
+          <select aria-label="Sort media" value={sort} onChange={event => setSort(event.target.value)}>
+            <option value="capture">Capture order</option><option value="name">Filename</option></select>
           <select aria-label="Group media" value={groupBy} onChange={event => setGroupBy(event.target.value)}>
             <option value="date">By date</option><option value="hour">By hour</option><option value="folder">By event folder</option>
             <option value="location">By GPS area</option></select>
@@ -148,6 +165,11 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
           {Object.values(focus.timestamps).some(Boolean) && <details><summary>Available timestamps</summary><dl>{Object.entries(focus.timestamps)
             .filter((entry): entry is [string, NonNullable<Media["capture"]>] => !!entry[1]).map(([key, stamp]) =>
               <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{stamp.value}</dd></div>)}</dl></details>}
+          <details className="media-preview-details" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+            <summary>Media Preview</summary>
+            {expanded && <MediaPreview key={focus.id} project={project.id} row={focus}/>}
+          </details>
+          <MediaNavigation index={position} count={visible.length} move={move}/>
         </div>}
         {!groups.size && <div className="empty"><Icon name="library" size={30}/><h3>{rows.length ? "No matching files" : "No media indexed"}</h3>
           <p>{rows.length ? "Change the search or filter to see other files." : "Select folders and scan to build your timeline."}</p></div>}

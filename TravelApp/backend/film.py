@@ -1,18 +1,23 @@
 import hashlib
+import json
 import math
 import os
 import shutil
 import subprocess
 import tempfile
+import wave
+from importlib import metadata as packages
 from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .core import command, executable
+from .colors import COLOR_VERSION, FRAME_TAGS, OUTPUT_TAGS, display_photo, photo_normalization, video_color, video_normalization, video_track
+from .core import canon, command, executable
 from .media import duration_of, probe
 from .sampling import select
+from .preview_cache import PreviewCache, preview_lock
 
 STYLES = {
     "Cinematic": {"shot": 4400, "transition": "soft", "sync": 850},
@@ -221,6 +226,9 @@ def validate_film(film):
                                                ("id", "media_id", "path")) or clip["id"] in ids:
             raise ValueError("Each clip needs a unique ID and a source reference.")
         ids.add(clip["id"])
+        rotation = clip.get("rotation_degrees", 0)
+        if type(rotation) is not int or rotation not in (0, 90, 180, 270):
+            raise ValueError("Clip rotation must be 0, 90, 180, or 270 degrees.")
         if clip.get("kind") not in ("image", "video") or clip.get("fit") not in ("fit", "crop", "blur"):
             raise ValueError("Invalid clip media type or framing.")
         if clip.get("transition") not in ("cut", "soft") or not isinstance(clip.get("title", ""), str) or len(clip.get("title", "")) > 512:
@@ -257,6 +265,9 @@ def ffmpeg(args, checkpoint):
                 process.communicate()
     if process.returncode:
         raise ValueError(stderr.decode("utf-8", "replace").strip()[-1800:] or "FFmpeg render failed.")
+
+
+ROTATION_FILTERS = {0: "", 90: "transpose=clock,", 180: "hflip,vflip,", 270: "transpose=cclock,"}
 
 
 def framing(width, height, fit):
@@ -297,40 +308,169 @@ def caption_image(target, text, width, height):
     image.save(target)
 
 
-def render_film(film, target, work_root, report=lambda *args: None, preview=False):
+# Bump when the preview graph, encoder, caption styling, or cache schema changes.
+PREVIEW_RENDER_VERSION = 1
+
+
+def render_dimensions(settings, preview):
+    width, height = settings["width"], settings["height"]
+    if preview:
+        return 640, max(64, round(640 * height / width / 2) * 2)
+    return width, height
+
+
+def frame_bounds(clip, fps):
+    start = clip["timeline_ms"]
+    return round(start * fps / 1000), round((start + clip["duration_ms"]) * fps / 1000)
+
+
+def fingerprint(path):
+    path = Path(path)
+    try:
+        stat = path.stat()
+    except FileNotFoundError as error:
+        raise ValueError(f"Relink the missing source {path.name} before rendering.") from error
+    return canon(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino
+
+
+def cache_key(values):
+    return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
+
+
+def preview_plan(film):
     validate_film(film)
     settings = film["render"]
-    width, height, fps = (settings[key] for key in ("width", "height", "fps"))
-    if preview:
-        width, height = 640, max(64, round(640 * height / width / 2) * 2)
+    width, height = render_dimensions(settings, True)
+    fps = settings["fps"]
+    clips = film["clips"]
+    assets = dict.fromkeys([film["music"]["path"], *(clip["path"] for clip in clips)])
+    stamps = {path: fingerprint(path) for path in assets}
+    binary = executable("ffmpeg")
+    ffprobe = executable("ffprobe", required=False)
+    tools = (fingerprint(shutil.which(binary) or binary),
+             fingerprint(shutil.which(ffprobe) or ffprobe) if ffprobe else packages.version("av"))
+    pipeline = (PREVIEW_RENDER_VERSION, COLOR_VERSION, width, height, fps, tools)
+    font_path = getattr(font(max(11, round(height / 25))), "path", None) if any(clip.get("title") for clip in clips) else None
+    font_version = (Image.__version__, fingerprint(font_path) if font_path and Path(font_path).is_file() else None)
+    shots = []
+    for clip in clips:
+        start, end = frame_bounds(clip, fps)
+        frames = max(1, end - start)
+        image = clip["kind"] == "image"
+        source_window = None if image else (clip["source_in_ms"], clip["source_out_ms"])
+        title = clip.get("title", "")
+        source = stamps[clip["path"]]
+        video_key = cache_key((pipeline, source, clip["kind"], source_window, frames, clip["duration_ms"],
+                               clip["fit"], clip.get("rotation_degrees", 0), image and bool(clip.get("motion")),
+                               clip["transition"] == "soft" and frames >= 7, bool(title), " ".join(title.split()),
+                               font_version if title else None, Image.__version__ if image else None))
+        ambient_key = cache_key((PREVIEW_RENDER_VERSION, tools, source, source_window, frames, fps))
+        shots.append((video_key, ambient_key if settings.get("ambient") else None))
+    music = film["music"]
+    key = cache_key((pipeline, shots, stamps[music["path"]], trim_range(music)))[:24]
+    return key, shots, stamps
+
+
+def build_playback_preview(film, root, report):
+    checkpoint = lambda: report(0, 1, None)
+    cache = PreviewCache(root)
+    with preview_lock(root, checkpoint):
+        key, shots, stamps = preview_plan(film)
+        target = cache.previews / f"{key}.mp4"
+        try:
+            if cache.valid(target, checkpoint):
+                cache.stats["full_cache_hit"] = True
+                report(1, 1, "Reused the complete playback preview")
+            else:
+                with tempfile.TemporaryDirectory(dir=root) as temporary:
+                    scratch = Path(temporary) / "preview.mp4"
+                    render_film(film, scratch, root, report, preview=True, cache=cache, shot_keys=shots,
+                                source_stamps=stamps)
+                    if any(fingerprint(path) != stamp for path, stamp in stamps.items()):
+                        raise ValueError("A source changed during rendering. Build the preview again.")
+                    fps = film["render"]["fps"]
+                    start, end = trim_range(film["music"])
+                    duration = (end - start) / 1000
+                    validate_preview_video(scratch, *render_dimensions(film["render"], True),
+                                           round((end - start) * fps / 1000), duration=duration, fps=fps)
+                    cache.publish(scratch, target, checkpoint)
+        finally:
+            cache.prune(keep=target)
+    return {"preview": f"/api/preview/{key}", "preview_cache": cache.stats}
+
+
+def validate_preview_video(path, width, height, frames, *, duration=None, fps=None):
+    metadata = probe(path)
+    track = video_track(metadata)
+    if (track["codec_name"], track["width"], track["height"], track["pix_fmt"]) != ("h264", width, height, "yuv420p"):
+        raise ValueError("FFmpeg produced an incompatible preview video.")
+    if video_color(track) != ("sdr", 1, 1, 1, "limited"):
+        raise ValueError("FFmpeg produced a preview with unexpected color metadata.")
+    if int(track.get("nb_frames") or 0) != frames:
+        raise ValueError("FFmpeg produced an incomplete preview video.")
+    if duration is not None:
+        audio = next((stream for stream in metadata["streams"] if stream["codec_name"] == "aac"), None)
+        tolerance = max(1 / fps, .03)
+        if not audio or abs(duration_of(metadata, audio) - duration) > tolerance:
+            raise ValueError("FFmpeg produced an incomplete preview soundtrack.")
+
+
+def link_cached_file(source, destination):
+    try:
+        os.link(source, destination)
+    except OSError:
+        shutil.copyfile(source, destination)
+
+
+def write_concat(path, names, durations=None):
+    if durations is None:
+        body = "".join(f"file '{name}'\n" for name in names)
+    else:
+        body = "".join(f"file '{name}'\nduration {duration / 1_000_000:.6f}\n"
+                       for name, duration in zip(names, durations, strict=True))
+    path.write_text(body, encoding="ascii")
+
+
+def render_film(film, target, work_root, report=lambda *args: None, preview=False, *, cache=None, shot_keys=None, source_stamps=None):
+    if cache is not None and not preview:
+        raise ValueError("The shot cache is for playback previews only.")
+    validate_film(film)
+    settings = film["render"]
+    width, height = render_dimensions(settings, preview)
+    fps = settings["fps"]
     start, end = trim_range(film["music"])
     if end > audio_info(film["music"]["path"])["length_ms"] + 10:
         raise ValueError("The selected music file is shorter than the saved trim range.")
     work_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=work_root) as temp:
         folder = Path(temp)
-        chunks, ambient_chunks = [], []
-        prefix = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "2",
+        chunks, ambient_chunks, frame_durations = [], [], []
+        prefix = ["-c:v", "libx264", "-pix_fmt", "yuv420p", *OUTPUT_TAGS, "-threads", "2",
                   "-preset", "ultrafast" if preview else "veryfast", "-crf", "24" if preview else "19"]
         clips = film["clips"]
-        for index, clip in enumerate(clips):
-            report(index, len(clips) + 1, f"Rendering shot {index + 1} of {len(clips)}")
-            check = lambda: report(index, len(clips) + 1, None)
-            start_frame = round(clip["timeline_ms"] * fps / 1000)
-            end_frame = round((clip["timeline_ms"] + clip["duration_ms"]) * fps / 1000)
-            frames = max(1, end_frame - start_frame)
-            seconds = frames / fps
-            source = Path(clip["path"])
-            if not source.is_file():
-                raise ValueError(f"Relink the missing source {source.name} before rendering.")
-            image = clip["kind"] == "image"
+        source_metadata = {}
+        photo_filter = None
+
+        def source_info(source):
+            if source not in source_metadata:
+                source_metadata[source] = probe(source)
+            return source_metadata[source]
+
+        def render_shot(clip, source, image, frames, seconds, available, chunk, check, index):
+            nonlocal photo_filter
             if image:
-                from .sampling import open_frame
                 oriented = folder / "oriented.png"
-                open_frame(source, "image").save(oriented)
+                display_photo(source).save(oriented)
+                if photo_filter is None:
+                    photo_filter = photo_normalization()
+                normalization = photo_filter
                 args = (["-i", str(oriented)] if clip.get("motion") else
                         ["-loop", "1", "-framerate", str(fps), "-i", str(oriented)])
             else:
+                track = video_track(source_info(source))
+                normalization, note = video_normalization(track)
+                if note:
+                    report(index, len(clips) + 1, f"{source.name} · {note}")
                 args = ["-ss", f"{clip['source_in_ms'] / 1000:.3f}", "-i", str(source)]
             effect = framing(width, height, clip["fit"])
             if image and clip.get("motion"):
@@ -339,9 +479,9 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
                           f"x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={frames}:s={width}x{height}:fps={fps}")
             temporal = f"fps={fps},setpts=PTS-STARTPTS"
             if not image:
-                available = min(seconds, (clip["source_out_ms"] - clip["source_in_ms"]) / 1000)
                 temporal += f",trim=duration={max(1 / fps, available):.6f},tpad=stop_mode=clone:stop_duration={seconds:.6f}"
-            filters = f"[0:v]{effect},{temporal},format=yuv420p"
+            rotation = ROTATION_FILTERS[clip.get("rotation_degrees", 0)]
+            filters = f"[0:v]{normalization},{rotation}{effect},{temporal},format=yuv420p"
             if clip["transition"] == "soft" and frames >= 7:
                 filters += f",fade=t=in:d={min(.36, seconds / 4):.4f}:color=0x162336"
             if clip.get("title"):
@@ -349,22 +489,71 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
                 caption_image(caption, clip["title"], width, height)
                 args += ["-i", str(caption)]
                 filters += "[shot];[shot][1:v]overlay=0:0:enable='lt(t,3.5)'"
-            chunk = folder / f"shot-{index:06d}.mp4"
-            ffmpeg([*args, "-filter_complex", filters + "[v]", "-map", "[v]", "-an", "-frames:v", str(frames),
+            ffmpeg([*args, "-filter_complex", filters + "," + FRAME_TAGS + "[v]", "-map", "[v]", "-an", "-frames:v", str(frames),
                     *prefix, str(chunk)], check)
+
+        def render_ambient(clip, source, image, seconds, available, ambient, check):
+            has_audio = not image and any(stream["codec_type"] == "audio" for stream in source_info(source)["streams"])
+            sound_input = (["-ss", f"{clip['source_in_ms'] / 1000:.3f}", "-i", str(source)] if has_audio
+                           else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+            sound_filter = f"atrim=duration={available:.6f},apad" if has_audio else "anull"
+            ffmpeg([*sound_input, "-vn", "-af", sound_filter, "-t", f"{seconds:.6f}", "-ar", "48000", "-ac", "2",
+                    "-c:a", "pcm_s16le", str(ambient)], check)
+
+        for index, clip in enumerate(clips):
+            check = lambda: report(index, len(clips) + 1, None)
+            check()
+            start_frame, end_frame = frame_bounds(clip, fps)
+            frames = max(1, end_frame - start_frame)
+            seconds = frames / fps
+            frame_durations.append(round(end_frame * 1_000_000 / fps) - round(start_frame * 1_000_000 / fps))
+            source = Path(clip["path"])
+            if not source.is_file():
+                raise ValueError(f"Relink the missing source {source.name} before rendering.")
+            source_stamp = source_stamps[clip["path"]] if cache is not None else None
+            if source_stamp is not None and fingerprint(source) != source_stamp:
+                raise ValueError("A source changed during rendering. Build the preview again.")
+            image = clip["kind"] == "image"
+            available = 0 if image else min(seconds, (clip["source_out_ms"] - clip["source_in_ms"]) / 1000)
+            chunk = folder / f"shot-{index:06d}.mp4"
+            cached_video = cache.shots / (shot_keys[index][0] + ".mp4") if cache is not None else None
+            if cached_video is not None and cache.valid(cached_video, check):
+                report(index, len(clips) + 1, f"Reusing shot {index + 1} of {len(clips)}")
+                link_cached_file(cached_video, chunk)
+                cache.stats["reused_shots"] += 1
+            else:
+                report(index, len(clips) + 1, f"Rendering shot {index + 1} of {len(clips)}")
+                render_shot(clip, source, image, frames, seconds, available, chunk, check, index)
+                if cached_video is not None:
+                    validate_preview_video(chunk, width, height, frames)
+                    if fingerprint(source) != source_stamp:
+                        raise ValueError("A source changed during rendering. Build the preview again.")
+                    cache.publish(chunk, cached_video, check)
+                    link_cached_file(cached_video, chunk)
+                    cache.stats["rendered_shots"] += 1
             chunks.append(chunk.name)
             if settings.get("ambient"):
                 ambient = folder / f"sound-{index:06d}.wav"
-                has_audio = not image and any(stream["codec_type"] == "audio" for stream in probe(source)["streams"])
-                sound_input = (["-ss", f"{clip['source_in_ms'] / 1000:.3f}", "-i", str(source)] if has_audio
-                               else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
-                sound_filter = f"atrim=duration={available:.6f},apad" if has_audio else "anull"
-                ffmpeg([*sound_input, "-vn", "-af", sound_filter, "-t", f"{seconds:.6f}", "-ar", "48000", "-ac", "2",
-                        "-c:a", "pcm_s16le", str(ambient)], check)
+                cached_audio = cache.shots / (shot_keys[index][1] + ".wav") if cache is not None else None
+                if cached_audio is not None and cache.valid(cached_audio, check):
+                    link_cached_file(cached_audio, ambient)
+                    cache.stats["reused_ambient"] += 1
+                else:
+                    render_ambient(clip, source, image, seconds, available, ambient, check)
+                    if cached_audio is not None:
+                        with wave.open(str(ambient)) as wav:
+                            if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (48000, 2, 2) or abs(
+                                    wav.getnframes() - round(seconds * 48000)) > 1:
+                                raise ValueError("FFmpeg produced an incomplete preview audio shot.")
+                        if fingerprint(source) != source_stamp:
+                            raise ValueError("A source changed during rendering. Build the preview again.")
+                        cache.publish(ambient, cached_audio, check)
+                        link_cached_file(cached_audio, ambient)
+                        cache.stats["rendered_ambient"] += 1
                 ambient_chunks.append(ambient.name)
         report(len(clips), len(clips) + 1, "Muxing the selected music")
         manifest = folder / "video.txt"
-        manifest.write_text("".join(f"file '{name}'\n" for name in chunks), encoding="ascii")
+        write_concat(manifest, chunks, frame_durations if preview else None)
         duration = (end - start) / 1000
         fade = min(.45, duration / 4)
         music_filter = f"afade=t=in:d={fade:.4f},afade=t=out:st={duration - fade:.4f}:d={fade:.4f}"
@@ -373,7 +562,7 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
         maps = ["-map", "0:v:0", "-map", "1:a:0", "-af", music_filter]
         if ambient_chunks:
             sounds = folder / "ambient.txt"
-            sounds.write_text("".join(f"file '{name}'\n" for name in ambient_chunks), encoding="ascii")
+            write_concat(sounds, ambient_chunks, frame_durations if preview else None)
             args += ["-f", "concat", "-safe", "1", "-i", str(sounds)]
             maps = ["-map", "0:v:0", "-map", "[mix]", "-filter_complex",
                     f"[1:a:0]{music_filter}[music];[2:a:0]volume=0.20[ambient];"
@@ -389,13 +578,3 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
         finally:
             staged.unlink(missing_ok=True)
     return target
-
-
-def preview_key(film):
-    import json
-    sources = [film["music"]["path"], *(clip["path"] for clip in film["clips"])]
-    stamps = []
-    for source in sources:
-        stat = Path(source).stat()
-        stamps.append((source, stat.st_size, stat.st_mtime_ns))
-    return hashlib.sha256(json.dumps([film, stamps], sort_keys=True).encode()).hexdigest()[:24]

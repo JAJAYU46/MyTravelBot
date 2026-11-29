@@ -1,6 +1,13 @@
 import argparse
 import socket
 from threading import Thread
+from pathlib import Path
+
+
+def music_picker_options(source: Path, root: Path):
+    directory = next(folder for folder in (source / "Music", source, root) if folder.is_dir())
+    return {"directory": str(directory),
+            "file_types": ("Audio files (*.mp3;*.wav;*.m4a;*.flac;*.aac;*.ogg;*.opus)",)}
 
 
 def main():
@@ -37,7 +44,11 @@ def main():
             def pick(self, kind):
                 mode = webview.FileDialog.FOLDER if kind == "folder" else (
                     webview.FileDialog.SAVE if kind == "save" else webview.FileDialog.OPEN)
-                results = window.create_file_dialog(mode, allow_multiple=False)
+                options = {}
+                if kind == "music":
+                    from backend.core import SOURCE
+                    options = music_picker_options(SOURCE, ROOT)
+                results = window.create_file_dialog(mode, allow_multiple=False, **options)
                 return results if isinstance(results, str) else results[0] if results else None
 
         worker = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)

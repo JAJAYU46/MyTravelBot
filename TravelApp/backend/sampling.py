@@ -11,8 +11,9 @@ from threading import BoundedSemaphore
 import numpy as np
 from PIL import Image, ImageOps
 
+from .colors import display_photo, video_normalization, video_track
 from .core import command, executable
-from .media import chronology, signature
+from .media import chronology, probe, signature
 
 ANALYSIS_VERSION = 2
 THUMBNAIL_SLOTS = BoundedSemaphore(3)
@@ -33,25 +34,36 @@ def cached(store, item, module, version, compute, force=False):
     return result
 
 
-def open_frame(path, kind, time_ms=0, resolution=360):
+def open_frame(path, kind, time_ms=0, resolution=360, display_color=False):
     if kind == "image":
+        if display_color:
+            return display_photo(Path(path))
         with Image.open(path) as image:
             return ImageOps.exif_transpose(image).convert("RGB")
+    scale = f"scale={resolution}:{resolution}:force_original_aspect_ratio=decrease:force_divisible_by=2"
+    if display_color:
+        try:
+            normalize, _ = video_normalization(video_track(probe(path)))
+        except ValueError:
+            # Leave a representative thumbnail for sources that need an unsupported conversion.
+            pass
+        else:
+            scale = normalize + "," + scale + ":in_color_matrix=bt709:out_color_matrix=bt601:in_range=limited:out_range=full,format=yuvj420p"
     data = command([executable("ffmpeg"), "-v", "error", "-ss", f"{time_ms / 1000:.3f}", "-i", str(path),
-                    "-frames:v", "1", "-vf", f"scale={resolution}:{resolution}:force_original_aspect_ratio=decrease",
+                    "-frames:v", "1", "-vf", scale,
                     "-an", "-threads", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"], 30)
     with Image.open(io.BytesIO(data)) as image:
         return image.convert("RGB")
 
 
 def thumbnail(store, item, time_ms=0):
-    key = signature(item, ("thumbnail-v2", time_ms))
+    key = signature(item, ("thumbnail-v3-color", time_ms))
     target = store.cache / "thumbnails" / f"{key}.jpg"
     if not target.is_file():
         with THUMBNAIL_SLOTS:
             if target.is_file():
                 return target
-            image = open_frame(item["path"], item["kind"], time_ms)
+            image = open_frame(item["path"], item["kind"], time_ms, display_color=True)
         image.thumbnail((420, 300))
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(f"{key}-{uuid4().hex}.tmp")

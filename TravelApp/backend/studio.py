@@ -6,9 +6,10 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .book import export_book, generate_book, validate_book
 from .core import atomic_json, canon, inside
-from .film import generate_film, preview_key, render_film, validate_film
+from .film import build_playback_preview, generate_film, render_film, validate_film
 from .media import media_rows, scan
 from .sampling import analyze_library
+from .previews import indexed_source, source_preview
 from .smart import enhance
 
 
@@ -138,6 +139,14 @@ class Studio:
     def task(self, project, action, options, report):
         store = self.store
         state = store.project(project)
+        if action == "source-preview":
+            media, proxy = options["media"], options.get("proxy", False)
+            item = indexed_source(store, project, media)
+            if item is None:
+                raise ValueError("The selected source is outside the project or unavailable.")
+            report(0, 1, f"Preparing source preview for {Path(item['path']).name}")
+            source_preview(store, item, proxy, checkpoint=lambda: report(0, 1, None))
+            return {"preview": f"/api/projects/{project}/source-preview/{media}?proxy={str(proxy).lower()}"}
         if action == "scan":
             return scan(store, project, report)
         if action in ("analyze", "film", "book"):
@@ -161,12 +170,7 @@ class Studio:
                 result["edit"] = self.save(project, generate_book(state, items, options["settings"]))
             return result
         if action == "preview":
-            edit = self.necessary(project, "travel")
-            key = preview_key(edit)
-            target = store.cache / "previews" / f"{key}.mp4"
-            if not target.exists():
-                render_film(edit, target, store.cache, report, preview=True)
-            return {"preview": f"/api/preview/{key}"}
+            return build_playback_preview(self.necessary(project, "travel"), store.cache, report)
         if action != "export":
             raise ValueError("Unknown processing action.")
         mode = options.get("mode", "combined")

@@ -28,11 +28,27 @@ Photos and videos can share folders. The mandatory extensions match case-insensi
 
 ## Music and film
 
-1. Choose a local music file in **Film editor**. Use the player or click and drag on the waveform to seek. Drag the trim handles or enter start and end seconds with millisecond precision. The resulting film duration is the difference between those two values.
+1. In **Film editor**, enter a music path and choose **Load music**, or use **Browse…**. Use the player or click and drag on the waveform to seek. Drag the trim handles or enter start and end seconds with millisecond precision. The resulting film duration is the difference between those two values.
 2. Choose **Cinematic**, **Dynamic**, or **Diary**, then **Auto generate**. Diary can mix source ambience under the music. The film preserves capture order and distributes shots across events. Cuts are adjusted toward useful onsets within each style’s pacing range.
 3. Select or drag timeline shots. Use **Replace**, **Insert after**, or **Delete clip** to change sources. Edit the source range, clip duration, title, framing, or transition. Clip duration changes share time with the adjacent shot. Beat snapping is optional. A source range shorter than its visual slot holds the final frame. **Undo** and **Redo** apply to the current editor session.
 4. **Resample unlocked clips** reuses analysis and keeps the locked shots and removed-source choices. Neighboring shots affected by manual timing and reordered shots are locked automatically. Use the checkbox to unlock a shot.
 5. Use **Build playback preview** for a cached 640-pixel preview. The timeline displays source thumbnails while editing. Use **Save JSON** to save immediately or **Save as** to write a portable `.travel.json` file. Edits autosave in the workspace. If media has moved, open the project and use **Relink sources** to map a previous folder to a new folder with the same relative paths.
+
+## V6 editing and color
+
+- **Media library.** Select a thumbnail to open its metadata and expandable preview. Use Previous and Next or the arrow keys to navigate the visible gallery. Escape closes the selection. Standard SDR H.264 MP4 can play directly. Other videos get a color-normalized browser proxy on demand, stored in the app cache.
+- **Soundtrack.** Desktop Browse opens the native picker at `TravelMedia/Music` when available. Browser Browse imports a copy into `data/music-assets`, and manual entry accepts absolute paths or paths relative to the app directory. Loaded soundtracks and generated film trims use the existing project save.
+- **Replace.** Open Replace on a selected shot to browse its chronological neighborhood. Filter by filename, type, or same day when available. For a video, choose and play the source window before confirming. Replacement preserves the timeline slot.
+- **Rotation and slip.** Rotate the selected clip in 90° steps. For videos, open **Slip edit source window** to drag the highlighted span or move it by 0.1s or 1s. The timeline slot and neighboring cuts stay fixed. Short sources hold their last frame. Save, undo, and redo use the current editor controls.
+- **Color.** TravelApp prepares each source before composition. BT.709 SDR keeps its appearance with explicit range handling. Signaled HLG and PQ use CPU tone mapping to limited-range BT.709. Photos use embedded ICC profiles when available. Videos with unspecified transfer use an SDR interpretation. Dolby Vision dynamic metadata is unused, and identified unsupported Dolby Vision profiles fail with a message. HDR needs an FFmpeg build with `zscale` and `tonemap`.
+
+See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for the baseline comparison, corrected results, and verification commands.
+
+## Incremental playback previews
+
+**Build playback preview** keeps completed 640px shot renders outside the source folders. A single-shot edit normally rerenders that shot and reuses the rest. Reordering reuses shots whose frame counts stay the same, and changing only the music trim remuxes the soundtrack. The existing soft transition is a fade within one shot. The preview status shows how many shots were reused or rendered. Preview artifacts are evicted by least recent use as the dedicated caches fill up.
+
+Final MP4 export still renders from the original sources at the project’s export settings. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for the measured preview build times.
 
 ## Photobook
 

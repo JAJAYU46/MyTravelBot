@@ -68,8 +68,13 @@ def probe(path):
             if stream.duration is not None:
                 item["duration"] = float(stream.duration * stream.time_base)
             if stream.type == "video":
+                codec = stream.codec_context
                 item.update(width=stream.width, height=stream.height,
-                            avg_frame_rate=str(stream.average_rate or 0),
+                            pix_fmt=codec.format.name if codec.format else None,
+                            color_primaries=codec.color_primaries, color_transfer=codec.color_trc,
+                            color_space=codec.colorspace, color_range=codec.color_range,
+                            codec_tag_string=codec.codec_tag,
+                            avg_frame_rate=str(stream.average_rate or 0), nb_frames=stream.frames,
                             disposition={"attached_pic": int(bool(stream.disposition & stream.disposition.attached_pic))})
                 if hasattr(stream, "get_display_rotation"):
                     rotation = stream.get_display_rotation()

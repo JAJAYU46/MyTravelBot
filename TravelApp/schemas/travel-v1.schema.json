@@ -23,6 +23,7 @@
     "music": {
       "type": "object",
       "properties": {
+        "display_name": {"type": "string"},
         "path": {
           "type": "string",
           "minLength": 1
@@ -121,6 +122,7 @@
           "title": {
             "type": "string"
           },
+          "rotation_degrees": {"enum": [0, 90, 180, 270], "default": 0},
           "motion": {
             "type": "boolean"
           },

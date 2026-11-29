@@ -1,7 +1,7 @@
 export type Page = "projects" | "library" | "film" | "book" | "export";
 export type Label = { label: string; score: number };
 export type Preferences = { pinned: string[]; excluded: string[] };
-export type Project = { id: string; name: string; updated: string; folders: string[]; settings: { preferences?: Preferences; suggestions?: Record<string, Media["suggestion"]>; scene_labels?: Record<string, Label[]>; export_settings?: { mode: string; destination: string } } };
+export type Project = { id: string; name: string; updated: string; folders: string[]; settings: { preferences?: Preferences; suggestions?: Record<string, Media["suggestion"]>; scene_labels?: Record<string, Label[]>; export_settings?: { mode: string; destination: string }; soundtrack_draft?: Music } };
 export type Branch = { name: string; path: string; children: Branch[] };
 export type Stamp = { source: string; value: string; utc: string | null; confidence: string };
 export type Media = {
@@ -12,11 +12,11 @@ export type Media = {
   scene_labels?: Label[];
 };
 export type Ref = { media_id: string; path: string; kind: "image" | "video" };
-export type Music = { path: string; length_ms: number; start_ms: number; end_ms: number; waveform: number[] };
+export type Music = { path: string; display_name?: string; length_ms: number; start_ms: number; end_ms: number; waveform: number[] };
 export type Style = "Cinematic" | "Dynamic" | "Diary";
 export type Clip = Ref & {
   id: string; duration_ms: number; timeline_ms: number; source_in_ms: number; source_out_ms: number;
-  fit: "fit" | "crop" | "blur"; transition: "cut" | "soft"; title: string; motion?: boolean; locked?: boolean;
+  fit: "fit" | "crop" | "blur"; transition: "cut" | "soft"; title: string; rotation_degrees?: 0 | 90 | 180 | 270; motion?: boolean; locked?: boolean;
 };
 export type Film = {
   schema_version: 1; kind: "travel"; project_id: string; folders: string[]; music: Music;
@@ -38,11 +38,12 @@ export type Book = {
 export type Job = {
   id: string; project: string; action: string; options: Record<string, unknown>; status: string; progress: number; message: string; logs: string[];
   result?: { edit?: Film | Book; warnings?: string[]; suggestions?: Record<string, Media["suggestion"]>; scene_labels?: Record<string, Label[]>; preview?: string; files?: string[];
+    preview_cache?: { full_cache_hit: boolean; reused_shots: number; rendered_shots: number };
     new?: number; reused?: number; changed?: number; errors?: {path: string; error: string}[]; unavailable_folders?: string[]; analyzed?: number };
 };
 export type Export = { id: number; kind: string; path: string; created: string };
 export type Run = (action: string, options?: Record<string, unknown>) => Promise<void>;
-export type Pick = (kind: "folder" | "file" | "save", prompt: string) => Promise<string | null>;
+export type Pick = (kind: "folder" | "file" | "save" | "music", prompt: string) => Promise<string | null>;
 
 export const activeJob = (job?: Job | null) => !!job && ["queued", "running", "cancelling"].includes(job.status);
 export const filename = (path: string) => path.split(/[\\/]/).at(-1) || path;

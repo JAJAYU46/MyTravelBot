@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./icons";
-import { adjustBoundary, api, clock, endpoint, filename, newClip, place, thumbnail } from "./model";
+import { ReplaceMedia } from "./replace-media";
+import { SourceWindow } from "./source-window";
+import type { SourceRange } from "./source-window";
+import { adjustBoundary, api, clock, endpoint, filename, newClip, place, scope, thumbnail } from "./model";
 import type { Clip, Film, Media, Music, Pick, Project, Run, Style } from "./model";
 
 type Props = {
   project: Project; rows: Media[]; film: Film | null; change(film: Film): void; save(film: Film, target?: string): Promise<void>;
+  onSoundtrack(track: Music): void;
   preview: string; busy: boolean; pick: Pick; run: Run; action(operation: () => Promise<void>): Promise<void>; alert(text: string, bad?: boolean): void;
 };
 
@@ -65,8 +69,15 @@ function Milliseconds({ label, value, min = 0, max, commit, disabled = false }: 
     }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}/></label>;
 }
 
-export function FilmEditor({ project, rows, film, change, save, preview, busy, pick, run, action, alert }: Props) {
-  const [music, setMusic] = useState<Music | null>(film?.music || null);
+export function FilmEditor({ project, rows, film, change, save, onSoundtrack, preview, busy, pick, run, action, alert }: Props) {
+  const [music, setMusic] = useState<Music | null>(() => {
+    const draft = project.settings.soundtrack_draft;
+    return draft && draft.path !== film?.music.path ? draft : film?.music || draft || null;
+  });
+  const [musicPath, setMusicPath] = useState(music?.display_name || music?.path || "");
+  const [loadingMusic, setLoadingMusic] = useState(false);
+  const [audioVersion, setAudioVersion] = useState(0);
+  const musicFile = useRef<HTMLInputElement>(null);
   const [style, setStyle] = useState<Style>(film?.style || "Cinematic");
   const [mode, setMode] = useState("fast");
   const [ambient, setAmbient] = useState(film?.render.ambient || false);
@@ -74,19 +85,28 @@ export function FilmEditor({ project, rows, film, change, save, preview, busy, p
   const [playhead, setPlayhead] = useState(0);
   const [focused, setFocused] = useState("");
   const [source, setSource] = useState("");
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [slipOpen, setSlipOpen] = useState(false);
   const [undo, setUndo] = useState<Film[]>([]);
   const [redo, setRedo] = useState<Film[]>([]);
   const audio = useRef<HTMLAudioElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const dragged = useRef("");
   const musicGuide = film?.music;
-  useEffect(() => { if (musicGuide) setMusic(musicGuide); }, [musicGuide]);
+  useEffect(() => {
+    if (musicGuide && musicGuide.path === music?.path) {
+      setMusic(musicGuide);
+      setMusicPath(musicGuide.display_name || musicGuide.path);
+    }
+  }, [musicGuide]);
   const index = film?.clips.findIndex(clip => clip.id === focused) ?? -1;
   const currentIndex = index >= 0 ? index : 0;
   const current = film?.clips[currentIndex];
   const display = film?.clips.findLast(clip => clip.timeline_ms <= playhead) || current;
-  const library = rows.filter(row => row.kind && !row.missing && !row.error);
+  const library = rows.filter(row => row.kind && !row.missing && !row.error &&
+    project.folders.some(root => scope(row.path, root)));
   const picked = library.find(row => row.id === source);
+  const currentSource = library.find(row => row.id === current?.media_id);
 
   function edit(next: Film) {
     if (!film || next === film) return;
@@ -112,18 +132,22 @@ export function FilmEditor({ project, rows, film, change, save, preview, busy, p
     setFocused(from);
   }
 
-  function replace(insert = false) {
-    if (!film || !current || !picked) return;
+  function replace(candidate: Media, insert = false, range?: SourceRange) {
+    if (!film || !current) return;
     const clips = [...film.clips];
     const minimum = Math.ceil(1000 / film.render.fps);
     if (insert && current.duration_ms < minimum * 2) { alert("Select a longer clip to split and insert the new shot.", true); return; }
     const duration = insert ? Math.floor(current.duration_ms / 2) : current.duration_ms;
-    const incoming = { ...newClip(picked, duration), title: insert ? "" : current.title };
+    const generated = newClip(candidate, duration);
+    const incoming = insert ? generated : {...current, media_id: generated.media_id, path: generated.path,
+      kind: generated.kind, source_in_ms: generated.source_in_ms, source_out_ms: generated.source_out_ms,
+      ...range, locked: true};
     if (insert) clips.splice(currentIndex, 1, { ...current, duration_ms: current.duration_ms - duration, locked: true }, incoming);
     else clips[currentIndex] = incoming;
     edit({ ...film, clips: place(clips), omitted_media_ids: insert ? film.omitted_media_ids :
       [...new Set([...(film.omitted_media_ids || []), current.media_id])] });
     setFocused(incoming.id);
+    setReplaceOpen(false);
   }
 
   function remove() {
@@ -140,11 +164,29 @@ export function FilmEditor({ project, rows, film, change, save, preview, busy, p
     if (video.current) video.current.currentTime = ms / 1000;
   }
 
-  async function chooseMusic() {
-    const path = await pick("file", "Full path to an MP3, WAV, or other local audio file");
-    if (!path) return;
-    setMusic(await api<Music>(endpoint(project.id, "/music"), "POST", { path })); setAudioPosition(0);
-    audio.current?.load();
+  async function loadMusic(selection: string | File) {
+    setLoadingMusic(true);
+    try {
+      let track: Music;
+      if (typeof selection === "string") {
+        track = await api<Music>(endpoint(project.id, "/music"), "POST", {path: selection.trim()});
+      } else {
+        const response = await fetch(endpoint(project.id, "/music/import?name=" + encodeURIComponent(selection.name)),
+          {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: selection});
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.detail || "Could not import the soundtrack.");
+        track = payload;
+      }
+      setMusic(track); onSoundtrack(track); setMusicPath(track.display_name || track.path); setAudioPosition(0);
+      setAudioVersion(version => version + 1);
+    } finally { setLoadingMusic(false); }
+  }
+
+  async function browseMusic() {
+    if ("pywebview" in window) {
+      const path = await pick("music", "Choose a local soundtrack");
+      if (path) await loadMusic(path);
+    } else musicFile.current?.click();
   }
 
   function draftTrim(start_ms: number, end_ms: number) {
@@ -160,9 +202,23 @@ export function FilmEditor({ project, rows, film, change, save, preview, busy, p
   return <div className="editor-stack">
     <div className="split film-main">
       <section className="panel section music-panel"><div className="section-header"><h2>Soundtrack</h2><Icon name="note"/></div>
-        <button className="icon-button" disabled={busy} onClick={() => void action(chooseMusic)}><Icon name="folder" size={17}/>{music ? filename(music.path) : "Choose local music"}</button>
+        <label className="field"><span>Music file</span><input aria-label="Music file" value={musicPath}
+          onChange={event => setMusicPath(event.target.value)} onKeyDown={event => {
+            if (event.key === "Enter" && musicPath.trim() && !busy && !loadingMusic && musicPath !== music?.display_name) {
+              void action(() => loadMusic(musicPath));
+            }
+          }}/></label>
+        <div className="row wrap">
+          <button disabled={busy || loadingMusic || !musicPath.trim() || musicPath === music?.display_name} onClick={() => void action(() => loadMusic(musicPath))}>Load music</button>
+          <button className="icon-button" disabled={busy || loadingMusic} onClick={() => void action(browseMusic)}><Icon name="folder" size={17}/>Browse…</button>
+          <small>{loadingMusic ? "Loading waveform…" : "MP3 / WAV / M4A / FLAC"}</small>
+        </div>
+        <input ref={musicFile} hidden type="file" accept=".mp3,.wav,.m4a,.flac,.aac,.ogg,.opus" onChange={event => {
+          const file = event.target.files?.[0]; event.target.value = "";
+          if (file) void action(() => loadMusic(file));
+        }}/>
         {music ? <>
-          <audio ref={audio} controls preload="metadata" src={endpoint(project.id, "/audio")}
+          <audio ref={audio} controls preload="metadata" src={endpoint(project.id, "/audio?v=" + audioVersion)}
             onTimeUpdate={() => setAudioPosition(Math.round((audio.current?.currentTime || 0) * 1000))}/>
           <Waveform music={music} playhead={audioPosition} seek={ms => { if (audio.current) audio.current.currentTime = ms / 1000; setAudioPosition(ms); }}
             change={draftTrim} disabled={busy}/>
@@ -178,16 +234,18 @@ export function FilmEditor({ project, rows, film, change, save, preview, busy, p
             <option value="fast">Fast Mode</option><option value="smart">Smart Mode</option></select></label>
           {style === "Diary" && <label className="check"><input type="checkbox" checked={ambient} onChange={event => setAmbient(event.target.checked)}/> Mix ambient sound</label>}
         </div>
-        <div className="row wrap"><button className="primary" disabled={busy || !music || !library.length}
+        <div className="row wrap"><button className="primary" disabled={busy || loadingMusic || !music || !library.length}
           onClick={() => void action(() => generate(false))}>Auto generate</button>
-          <button disabled={busy || !film || !music || !library.length} onClick={() => void action(() => generate(true))}>Resample unlocked clips</button></div>
+          <button disabled={busy || loadingMusic || !film || !music || !library.length} onClick={() => void action(() => generate(true))}>Resample unlocked clips</button></div>
       </section>
       <section className="panel section viewer"><div className="section-header"><h2>Film preview</h2>
         <button disabled={busy || !film} onClick={() => void action(async () => {if (film) {await save(film); await run("preview");}})}>Build playback preview</button></div>
         <div className="video-frame">
           {preview ? <video ref={video} controls src={preview} onTimeUpdate={() => setPlayhead(Math.round((video.current?.currentTime || 0) * 1000))}/> :
             display ? <><img alt={filename(display.path)} src={thumbnail(project.id, display.media_id, display.source_in_ms)}
-              style={{objectFit: display.fit === "crop" ? "cover" : "contain"}}/>{display.title && <span className="preview-caption">{display.title}</span>}</> :
+              className={(display.rotation_degrees || 0) % 180 ? "quarter-turn" : ""}
+              style={{objectFit: display.fit === "crop" ? "cover" : "contain",
+                transform: "translate(-50%, -50%) rotate(" + (display.rotation_degrees || 0) + "deg)"}}/>{display.title && <span className="preview-caption">{display.title}</span>}</> :
               <Icon name="film" size={36}/>}
         </div>
         {film && <div className="row"><input aria-label="Timeline playhead" type="range" max={film.duration_ms} value={Math.min(playhead, film.duration_ms)} onChange={event => seek(+event.target.value)}/>
@@ -218,7 +276,8 @@ export function FilmEditor({ project, rows, film, change, save, preview, busy, p
             draggable={!busy} onDragStart={event => {dragged.current = clip.id; event.dataTransfer.setData("text/plain", clip.id);}}
             onDragOver={event => event.preventDefault()} onDrop={event => {event.preventDefault(); swap(dragged.current, clip.id);}}
             style={{flexGrow: clip.duration_ms}} title={filename(clip.path)} onClick={() => {setFocused(clip.id); seek(clip.timeline_ms);}}>
-            <img alt="" loading="lazy" src={thumbnail(project.id, clip.media_id, clip.source_in_ms)}/><span>{clock(clip.duration_ms, true)}</span>
+            <img alt="" loading="lazy" src={thumbnail(project.id, clip.media_id, clip.source_in_ms)}
+              style={{transform: "rotate(" + (clip.rotation_degrees || 0) + "deg)"}}/><span>{clock(clip.duration_ms, true)}</span>
           </button>)}</div>
         <div className="track-label">Titles</div><div className="title-track">{film.clips.map(clip => <span key={clip.id} title={clip.title}
           style={{flexGrow: clip.duration_ms}}>{clip.title}</span>)}</div>
@@ -230,7 +289,8 @@ export function FilmEditor({ project, rows, film, change, save, preview, busy, p
             <button className="danger" disabled={film.clips.length === 1} onClick={remove}>Delete clip</button></div></div>
         <div className="row wrap"><select aria-label="Clip source" value={source} onChange={event => setSource(event.target.value)}>
           <option value="">Choose source media</option>{library.map(row => <option key={row.id} value={row.id}>{filename(row.path)} · {row.event}</option>)}</select>
-          <button disabled={!picked} onClick={() => replace()}>Replace</button><button disabled={!picked} onClick={() => replace(true)}>Insert after</button></div>
+          <button disabled={!library.length} onClick={() => setReplaceOpen(true)}>Replace</button>
+          <button disabled={!picked} onClick={() => {if (picked) replace(picked, true);}}>Insert after</button></div>
         <div className="row wrap clip-fields">
           <Milliseconds label="Clip duration (s)" value={current.duration_ms} min={Math.ceil(1000 / film.render.fps)}
             disabled={film.clips.length === 1} commit={value => currentIndex < film.clips.length - 1 ? edit(adjustBoundary(film, currentIndex, value)) :
@@ -248,6 +308,18 @@ export function FilmEditor({ project, rows, film, change, save, preview, busy, p
             if (film.clips.some(clip => clip.duration_ms < Math.ceil(1000 / fps))) {alert("A clip is too short for that frame rate.", true); return;}
             edit({ ...film, render: { ...film.render, fps } });
           }}>{[24, 25, 30, 50, 60].map(rate => <option key={rate}>{rate}</option>)}</select></label></div>
+        {current.kind === "video" && !!currentSource?.duration_ms && <details className="source-window-editor"
+          open={slipOpen} onToggle={event => setSlipOpen(event.currentTarget.open)}>
+          <summary>Slip edit source window</summary>
+          {slipOpen && <SourceWindow key={current.id + ":" + current.media_id} project={project.id} row={currentSource}
+            slot={current.duration_ms} range={current} commit={changeClip}/>}
+        </details>}
+        <div className="row wrap" aria-label="Clip rotation">
+          <button onClick={() => changeClip({rotation_degrees: (((current.rotation_degrees || 0) + 270) % 360) as Clip["rotation_degrees"]})}>Rotate left 90°</button>
+          <button onClick={() => changeClip({rotation_degrees: (((current.rotation_degrees || 0) + 90) % 360) as Clip["rotation_degrees"]})}>Rotate right 90°</button>
+          <button disabled={!current.rotation_degrees} onClick={() => changeClip({rotation_degrees: 0})}>Reset rotation</button>
+          <small>{current.rotation_degrees || 0}°</small>
+        </div>
         <label className="field"><span>Title or caption</span><input key={current.id + current.title} defaultValue={current.title} maxLength={160}
           onBlur={event => {if (event.target.value !== current.title) changeClip({title: event.target.value});}} onKeyDown={event => {if (event.key === "Enter") event.currentTarget.blur();}}/></label>
         <div className="row wrap"><label className="check"><input type="checkbox" checked={film.snap}
@@ -257,5 +329,7 @@ export function FilmEditor({ project, rows, film, change, save, preview, busy, p
         <small>Boundary changes share time with the neighboring shot to keep the music length fixed.</small>
       </div>}
     </fieldset></section>}
+    {replaceOpen && current && <ReplaceMedia key={current.id} clip={current} rows={library} project={project.id}
+      close={() => setReplaceOpen(false)} confirm={(candidate, range) => replace(candidate, false, range)}/>}
   </div>;
 }

@@ -137,6 +137,11 @@ function App() {
         }
         if (current.status === "failed") notify(current.message, true);
         else if (result?.files) notify("Exported " + result.files.map(filename).join(", "));
+        else if (result?.preview_cache) {
+          const stats = result.preview_cache;
+          notify(stats.full_cache_hit ? "Reused the complete playback preview." :
+            `Playback preview ready · ${stats.reused_shots} reused · ${stats.rendered_shots} rendered`);
+        }
         else if (result?.new !== undefined) {
           const warnings = (result.errors?.length || 0) + (result.unavailable_folders?.length || 0);
           notify("Scanned " + result.new + " new, " + result.changed + " changed, and " + result.reused + " cached files." +
@@ -267,6 +272,8 @@ function App() {
           correct={async (id, value) => { await api(endpoint(project.id, "/media/" + id), "PATCH", { value });
             setMedia(await api<Media[]>(endpoint(project.id, "/media"))); }} />}
         {project && page === "film" && <FilmEditor key={project.id} project={project} rows={media} film={film}
+          onSoundtrack={track => setProject(active => active?.id === project.id ?
+            {...active, settings: {...active.settings, soundtrack_draft: track}} : active)}
           change={editChanged} save={save} preview={preview} busy={busy} pick={pick}
           run={run} action={perform} alert={notify}/>}
         {project && page === "book" && <BookEditor key={project.id} project={project} rows={media} book={book}
