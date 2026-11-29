@@ -429,10 +429,14 @@ def preview_plan(film, low=False):
         source_window = None if image else (clip["source_in_ms"], clip["source_out_ms"])
         title = clip.get("title", "")
         source = stamps[clip["path"]]
-        video_key = cache_key((pipeline, source, clip["kind"], source_window, frames, clip["duration_ms"],
-                               clip["fit"], clip.get("rotation_degrees", 0), image and bool(clip.get("motion")),
-                               clip["transition"] == "soft" and frames >= 7, bool(title), " ".join(title.split()),
-                               font_version if title else None, Image.__version__ if image else None))
+        animated_photo = image and bool(clip.get("motion"))
+        video_inputs = (pipeline, source, clip["kind"], source_window, frames, clip["duration_ms"],
+                        clip["fit"], clip.get("rotation_degrees", 0), animated_photo,
+                        clip["transition"] == "soft" and frames >= 7, bool(title), " ".join(title.split()),
+                        font_version if title else None, Image.__version__ if image else None)
+        if animated_photo:
+            video_inputs += ("zoompan-frame-clock-v2",)
+        video_key = cache_key(video_inputs)
         ambient_key = cache_key((PREVIEW_RENDER_VERSION, tools, source, source_window, frames, fps))
         shots.append((video_key, ambient_key if settings.get("ambient") else None))
     music = film["music"]
@@ -468,15 +472,16 @@ def build_playback_preview(film, root, report, low=False):
     return {"preview": f"/api/preview/{key}", "preview_cache": cache.stats}
 
 
-def validate_preview_video(path, width, height, frames, *, duration=None, fps=None):
+def validate_preview_video(path, width, height, frames, *, duration=None, fps=None, context="preview video"):
     metadata = probe(path)
     track = video_track(metadata)
     if (track["codec_name"], track["width"], track["height"], track["pix_fmt"]) != ("h264", width, height, "yuv420p"):
         raise ValueError("FFmpeg produced an incompatible preview video.")
     if video_color(track) != ("sdr", 1, 1, 1, "limited"):
         raise ValueError("FFmpeg produced a preview with unexpected color metadata.")
-    if int(track.get("nb_frames") or 0) != frames:
-        raise ValueError("FFmpeg produced an incomplete preview video.")
+    actual = int(track.get("nb_frames") or 0)
+    if actual != frames:
+        raise ValueError(f"FFmpeg produced an incomplete {context}: expected {frames} frames, got {actual}.")
     if duration is not None:
         audio = next((stream for stream in metadata["streams"] if stream["codec_name"] == "aac"), None)
         tolerance = max(1 / fps, .03)
@@ -542,11 +547,14 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
                     report(index, len(clips) + 1, f"{source.name} · {note}")
                 args = ["-ss", f"{clip['source_in_ms'] / 1000:.3f}", "-i", str(source)]
             effect = framing(width, height, clip["fit"])
-            if image and clip.get("motion"):
+            animated_photo = image and clip.get("motion")
+            if animated_photo:
                 base = framing(width, height, clip["fit"])
                 effect = (f"{base},zoompan=z='min(1.07,1+0.07*on/{max(1, frames)})':"
                           f"x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={frames}:s={width}x{height}:fps={fps}")
-            temporal = f"fps={fps},setpts=PTS-STARTPTS"
+            # zoompan already emits the target FPS with exactly d frames. Another fps
+            # filter can round its end timestamp down and discard the last frame.
+            temporal = "setpts=PTS-STARTPTS" if animated_photo else f"fps={fps},setpts=PTS-STARTPTS"
             if not image:
                 temporal += f",trim=duration={max(1 / fps, available):.6f},tpad=stop_mode=clone:stop_duration={seconds:.6f}"
             rotation = ROTATION_FILTERS[clip.get("rotation_degrees", 0)]
@@ -594,7 +602,7 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
                 report(index, len(clips) + 1, f"Rendering shot {index + 1} of {len(clips)}")
                 render_shot(clip, source, image, frames, seconds, available, chunk, check, index)
                 if cached_video is not None:
-                    validate_preview_video(chunk, width, height, frames)
+                    validate_preview_video(chunk, width, height, frames, context=f"preview shot {index + 1} ({source.name})")
                     if fingerprint(source) != source_stamp:
                         raise ValueError("A source changed during rendering. Build the preview again.")
                     cache.publish(chunk, cached_video, check)

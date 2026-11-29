@@ -139,6 +139,21 @@ class IncrementalPreviewTests(unittest.TestCase):
         self.build(2, 1)
         self.assertEqual(film.render_dimensions({"width": 1080, "height": 1920}, True, True), (90, 160))
 
+    def test_animated_photo_keeps_its_last_frame_in_both_preview_qualities(self):
+        self.fixture()
+        shot = self.edit["clips"][0]
+        shot.update(duration_ms=5200, motion=True, transition="soft")
+        self.edit["clips"] = [shot]
+        self.edit["music"]["end_ms"] = self.edit["music"]["start_ms"] + 5200
+        self.edit["render"].update(fps=30, ambient=False)
+        self.studio.save(self.project, self.edit)
+        for low in (False, True):
+            with self.subTest(low_quality=low):
+                result = self.studio.task(self.project, "preview", {"low_quality": low}, lambda *_: None)
+                preview = self.store.cache / "previews" / (result["preview"].rsplit("/", 1)[1] + ".mp4")
+                video = next(track for track in probe(preview)["streams"] if track["codec_type"] == "video")
+                self.assertEqual(int(video["nb_frames"]), 156)
+
     def test_cache_budget_evicts_the_oldest_artifact(self):
         cache = PreviewCache(self.store.cache)
         scratch = self.store.cache / "scratch"
