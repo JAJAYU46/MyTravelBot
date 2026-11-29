@@ -150,15 +150,15 @@ def approximate_count(target, minimum, maximum, duration, style, beats, locked, 
     return min(range(low, high + 1), key=score)
 
 
-def generate_film(project, items, music, style, seed=0, previous=None, ambient=False, plan=None):
+def generate_film(project, items, music, style, seed=0, previous=None, ambient=False, plan=None, chronological_ids=None):
     start, end = trim_range(music)
     duration = end - start
     strategy = STYLES[style]
     features = music_features(music["path"], start, end)
-    if not items:
+    manual = [clip for clip in (previous or {}).get("clips", []) if clip.get("locked")]
+    if not items and not manual:
         raise ValueError("There is no usable media in the selected folders.")
     preferences = project["settings"].get("preferences", {})
-    manual = [clip for clip in (previous or {}).get("clips", []) if clip.get("locked")]
     omitted = (previous or {}).get("omitted_media_ids", [])
     excluded = set(preferences.get("excluded", [])) | set(omitted) | {clip["media_id"] for clip in manual}
     preferences = {**preferences, "excluded": list(excluded)}
@@ -184,8 +184,9 @@ def generate_film(project, items, music, style, seed=0, previous=None, ambient=F
             count = approximate_count(requested, minimum, maximum, duration, style, features["beats"],
                                       len(manual), duration - fixed_duration)
     sampled = select(items, max(1, count - len(manual)), "film", preferences, seed) if (
-        plan["mode"] == "auto" or count > len(manual)) else []
-    order = {item["id"]: position for position, item in enumerate(items)}
+        fixed_duration < duration and (plan["mode"] == "auto" or count > len(manual))) else []
+    chronological_ids = chronological_ids if chronological_ids is not None else [item["id"] for item in items]
+    order = {media_id: position for position, media_id in enumerate(chronological_ids)}
     extras = []
     target = max(0, count - len(manual) - len(sampled))
     for item in sampled:
@@ -199,7 +200,7 @@ def generate_film(project, items, music, style, seed=0, previous=None, ambient=F
     def source_order(pair):
         clip, item = pair
         if clip:
-            return order.get(clip["media_id"], len(items)), clip["source_in_ms"]
+            return order.get(clip["media_id"], len(order)), clip["source_in_ms"]
         highlights = item["analysis"].get("highlights", [])
         return order[item["id"]], highlights[0]["start_ms"] if highlights else 0
     entries.sort(key=source_order)
@@ -248,6 +249,8 @@ def generate_film(project, items, music, style, seed=0, previous=None, ambient=F
         clips.append(clip)
         cursor += clip["duration_ms"]
     if cursor < duration:
+        if project["settings"].get("sampling_date_range", {}).get("enabled"):
+            raise ValueError("No eligible media can fill the remaining film time in the capture-date range. Widen or clear the range.")
         clips[-1]["duration_ms"] += duration - cursor
     positions(clips)
     return {"schema_version": 1, "kind": "travel", "project_id": project["id"],
@@ -344,6 +347,18 @@ def framing(width, height, fit):
             f"[fg0]{scale}decrease,setsar=1[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
 
 
+def photo_zoom(width, height, frames, fps):
+    # FFmpeg quantizes the crop to whole working pixels. Doubling the
+    # working resolution and using 4:4:4 reduces stepping on the output grid.
+    work_width, work_height = 2 * width, 2 * height
+    progress = f"on/{max(1, frames - 1)}"
+    zoom = f"1+0.04*({progress})*({progress})*(3-2*({progress}))"
+    return (f"scale={work_width}:{work_height}:flags=bicubic,format=yuv444p,"
+            f"zoompan=z='{zoom}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':"
+            f"d={frames}:s={work_width}x{work_height}:fps={fps},"
+            f"scale={width}:{height}:flags=lanczos,setsar=1")
+
+
 def font(size):
     try:
         return ImageFont.truetype("DejaVuSans.ttf", size)
@@ -435,7 +450,7 @@ def preview_plan(film, low=False):
                         clip["transition"] == "soft" and frames >= 7, bool(title), " ".join(title.split()),
                         font_version if title else None, Image.__version__ if image else None)
         if animated_photo:
-            video_inputs += ("zoompan-frame-clock-v2",)
+            video_inputs += ("zoompan-supersampled-v3",)
         video_key = cache_key(video_inputs)
         ambient_key = cache_key((PREVIEW_RENDER_VERSION, tools, source, source_window, frames, fps))
         shots.append((video_key, ambient_key if settings.get("ambient") else None))
@@ -549,9 +564,7 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
             effect = framing(width, height, clip["fit"])
             animated_photo = image and clip.get("motion")
             if animated_photo:
-                base = framing(width, height, clip["fit"])
-                effect = (f"{base},zoompan=z='min(1.07,1+0.07*on/{max(1, frames)})':"
-                          f"x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={frames}:s={width}x{height}:fps={fps}")
+                effect += "," + photo_zoom(width, height, frames, fps)
             # zoompan already emits the target FPS with exactly d frames. Another fps
             # filter can round its end timestamp down and discard the last frame.
             temporal = "setpts=PTS-STARTPTS" if animated_photo else f"fps={fps},setpts=PTS-STARTPTS"

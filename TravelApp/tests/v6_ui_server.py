@@ -19,6 +19,7 @@ from tests.test_film import music_file
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8770)
+    parser.add_argument("--v8", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT, prefix=".v6-ui-") as temporary:
         root = Path(temporary)
@@ -32,8 +33,11 @@ def main():
             command([executable("ffmpeg"), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24",
                      "-t", "8", "-c:v", codec, *settings, "-color_primaries", "bt709", "-color_trc", "bt709",
                      "-colorspace", "bt709", "-color_range", "tv", str(source / name)])
+        if args.v8:
+            Image.new("RGB", (480, 270), "orange").save(source / "IMG_20260102_100000.JPG")
+            Image.new("RGB", (480, 270), "purple").save(source / "undated.png")
         track = music_file(root / "Música 旅行.wav", 12)
-        project = store.project(name="Existing V5 project", folders=[source])
+        project = store.project(name="Existing V7.9 project" if args.v8 else "Existing V5 project", folders=[source])
         scan(store, project["id"])
         studio = Studio(store)
         items, errors = analyze_library(store, studio.available(project["id"]))
@@ -41,6 +45,8 @@ def main():
         music = {**audio_info(track), "start_ms": 500, "end_ms": 6500}
         edit = generate_film(project, items, music, "Dynamic")
         edit["render"].update(width=640, height=360, fps=24)
+        if args.v8:
+            store.project(project["id"], settings={"shot_plan": {"mode": "auto"}})
         studio.save(project["id"], edit)
         print("FIXTURES " + json.dumps({"track": str(track), "project": project["id"], "root": str(root)}), flush=True)
         protected = {file: (file.stat().st_size, file.stat().st_mtime_ns) for file in [track, *source.iterdir()]}

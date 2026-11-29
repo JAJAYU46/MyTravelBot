@@ -5,18 +5,46 @@ import subprocess
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from PIL import Image
 from starlette.concurrency import run_in_threadpool
 from uuid import uuid4
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .core import ROOT, Store, atomic_json, executable, inside
+from .colors import video_track
+from .core import ROOT, Store, atomic_json, config, executable, inside
 from .film import audio_info, music_features
 from .jobs import Jobs
-from .media import branches, correction, media_rows, signature
+from .media import branches, correction, duration_of, media_rows, probe, signature
 from .sampling import ANALYSIS_VERSION, thumbnail
 from .previews import PreviewPending, indexed_source, source_preview
 from .studio import Studio
+
+
+LOGO_TYPES = {".png": ("PNG", "image/png"), ".jpg": ("JPEG", "image/jpeg"),
+              ".jpeg": ("JPEG", "image/jpeg"), ".webp": ("WEBP", "image/webp")}
+
+
+def configured_logo():
+    try:
+        value = config().get("LogoIcon")
+        if not isinstance(value, str) or not value.strip() or ":" in value:
+            return None
+        relative = Path(value)
+        if relative.anchor or ".." in relative.parts:
+            return None
+        icon_root = ROOT / "data" / "MyIcons"
+        source = (ROOT / relative).resolve(strict=True)
+        if not source.is_relative_to(icon_root) or not source.is_file():
+            return None
+        image_type = LOGO_TYPES.get(source.suffix.lower())
+        if image_type is None:
+            return None
+        with Image.open(source, formats=[image_type[0]]) as image:
+            image.verify()
+        return source, image_type[1]
+    except (OSError, ValueError, RuntimeError, SyntaxError, AttributeError, Image.DecompressionBombError):
+        return None
 
 
 def create_app(store=None):
@@ -61,6 +89,14 @@ def create_app(store=None):
         atomic_json(library_quality, low)
         return {"low": low}
 
+    @app.get("/api/sidebar-logo")
+    def sidebar_logo():
+        logo = configured_logo()
+        if logo:
+            path, mime = logo
+            return FileResponse(path, media_type=mime, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+        return JSONResponse({"detail": "No sidebar logo is available."}, status_code=404)
+
     @app.get("/api/status")
     def status():
         try:
@@ -68,6 +104,7 @@ def create_app(store=None):
         except (OSError, ValueError):
             low = False
         return {"source": str(store.source), "output": str(store.output), "library_low_quality": low,
+                "logo_url": "/api/sidebar-logo" if configured_logo() else None,
                 "tools": {name: bool(executable(name, required=False)) for name in ("ffmpeg", "ffprobe", "exiftool")}}
 
     @app.get("/api/projects")
@@ -158,6 +195,20 @@ def create_app(store=None):
         if not exact and "duration_ms" in row:
             t = min(t, max(0, row["duration_ms"] - 100))
         return FileResponse(thumbnail(store, row, t, rotation=rotation, large=large), media_type="image/jpeg")
+
+    @app.get("/api/projects/{project}/source-duration/{media}")
+    def source_duration(project: str, media: str):
+        item = indexed_source(store, project, media) or studio.media_reference(project, media)
+        if not item or item["kind"] != "video":
+            return JSONResponse({"detail": "This video is unavailable."}, status_code=404)
+        path = Path(item["path"])
+        stat = path.stat()
+        if item.get("duration_ms") and (item["size"], item["mtime"]) == (stat.st_size, stat.st_mtime_ns):
+            length = item["duration_ms"]
+        else:
+            metadata = probe(path)
+            length = int(1000 * duration_of(metadata, video_track(metadata)))
+        return JSONResponse({"duration_ms": length}, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/projects/{project}/source-preview/{media}")
     def prepare_source_preview(project: str, media: str, proxy: bool = False, low: bool = False):

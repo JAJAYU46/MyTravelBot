@@ -17,6 +17,8 @@ Launch with `.\.venv\Scripts\python.exe run.py` after setup. On other platforms,
 
 The dependencies provide PyAV and an FFmpeg binary on common platforms. An installed `ffprobe` takes precedence for metadata. Set `ffmpeg`, `ffprobe`, or `exiftool` in a local `config.json` to use specific binaries. Copy [config.example.json](config.example.json) to get started. ExifTool adds metadata when available. PDF export uses ReportLab directly and does not require an office suite. Dependency installation may require internet access. Media processing runs offline.
 
+To customize the sidebar logo, place a PNG, JPG, or WebP in `data/MyIcons/` and set `"LogoIcon": "data/MyIcons/travel-logo.png"` in the root `config.json`. Restart TravelApp to load the change. An empty or unusable setting displays the compass.
+
 ## Projects and media
 
 1. In **Projects**, enter a trip name and create the project. Use **Open saved JSON** to import a portable film or book. Use **Duplicate** for an independent copy or **Save project as** to name the copy.
@@ -24,14 +26,18 @@ The dependencies provide PyAV and an FFmpeg binary on common platforms. An insta
 3. Choose **Scan folders**. Browse by date, hour, source folder, or GPS area. A media card opens its capture timestamp, available metadata timestamps, and sampling preferences. **Pin**, **Exclude**, and **Restore to sampling** apply to the current project.
 4. For a capture correction, enter an ISO date and time such as `2026-01-03T14:25:00+01:00` or a local value such as `2026-01-03T14:25:00`. A manual correction persists in the shared media index. Instagram sidecar publication times and filesystem dates are listed separately from capture times. A file with no reliable capture date stays in **Unknown capture time**.
 
-Photos and videos can share folders. The mandatory extensions match case-insensitively, and media decoding verifies the file type. For known offset times, sort order uses UTC while the display preserves the original timestamp. Offset-free values keep their recorded local clock. Source folders are read-only. The app rejects a source scope that overlaps its generated storage, and the export destination ust be outside all registered source folders.
+5. Check **Use Date Range for Sampling**, enter **From** and **To**, then choose **Apply**. Film generation, resampling, and ordinary photobook sampling use these inclusive capture dates, including timestamp corrections. Unknown dates are skipped while the range is active. The gallery and existing edits stay visible. Mandatory stills from **Lock Video Media** remain included, with a warning when they are outside the range. Use **Clear Date Range** to restore unrestricted date sampling.
+
+Photos and videos can share folders. The mandatory extensions match case-insensitively, and media decoding verifies the file type. For known offset times, sort order uses UTC while the display preserves the original timestamp. Offset-free values keep their recorded local clock. Source folders are read-only. The app rejects a source scope that overlaps its generated storage, and the export destination must be outside all registered source folders.
 
 ## Music and film
 
+**Photo Zoom** uses a centered, eased 4% zoom at the selected frame rate. Normal preview, Low Quality preview, and final MP4 use the same motion.
+
 1. In **Film editor**, enter a music path and choose **Load music**, or use **Browse…**. Use the player or click and drag on the waveform to seek. Drag the trim handles or enter start and end seconds with millisecond precision. The resulting film duration is the difference between those two values.
 2. Choose **Cinematic**, **Dynamic**, or **Diary**, then **Auto generate**. Diary can mix source ambience under the music. The film preserves capture order and distributes shots across events. Cuts are adjusted toward useful onsets within each style’s pacing range.
-3. Select or drag timeline shots. Use **Replace**, **Insert after**, or **Delete clip** to change sources. Edit the source range, clip duration, title, framing, or transition. Clip duration changes share time with the adjacent shot. Beat snapping is optional. A source range shorter than its visual slot holds the final frame. **Undo** and **Redo** apply to the current editor session.
-4. **Resample unlocked clips** reuses analysis and keeps the locked shots and removed-source choices. Neighboring shots affected by manual timing and reordered shots are locked automatically. Use the checkbox to unlock a shot.
+3. Select or drag timeline shots. Use **Replace**, **Insert after**, or **Delete clip** to change sources. Edit the source range, clip duration, title, framing, or transition. Clip duration changes share time with the adjacent shot. Beat snapping is optional. Deleting a shot extends the next shot, or the previous shot when deleting the last. TravelApp extends a neighboring video’s source window first, uses the other adjacent shot if needed, and reports any remaining final-frame hold. **Undo** and **Redo** apply to the current editor session.
+4. Use **Pin** or **Exclude** near the selected clip’s filename to update the media source’s sampling preference across the project. **Keep this shot when resampling** protects that timeline clip independently. **Resample unlocked clips** reuses analysis and keeps the locked shots and removed-source choices. Neighboring shots affected by manual timing and reordered shots are locked automatically. Use the checkbox to unlock a shot.
 5. Use **Build playback preview** for a cached 640-pixel preview. The timeline displays source thumbnails while editing. Use **Save JSON** to save immediately or **Save as** to write a portable `.travel.json` file. Edits autosave in the workspace. If media has moved, open the project and use **Relink sources** to map a previous folder to a new folder with the same relative paths.
 
 ## V6 editing and color
@@ -85,7 +91,8 @@ To opt in with a known model, download MobileNetV2 and the matching ImageNet cla
 - `backend/sampling.py`, `backend/film.py`, `backend/smart.py`, and `backend/book.py` analyze media and create or render edits.
 - `backend/studio.py` coordinates portable JSON, relinking, and exports. FastAPI and the background worker expose local operations to the React frontend. `run.py` starts the desktop host.
 - Run `.\.venv\Scripts\python.exe -m pip install pypdf onnx` to install test-only readers and the optional Smart Mode test model builder. Install `onnxruntime` as above to enable the CPU test.
-- Run the automated suite with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`.
+- Run the automated suite with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` and the timeline allocation tests with `node tests/v8-timeline.cjs`.
+- For the V8 Chromium workflow, start `.\.venv\Scripts\python.exe -m tests.v6_ui_server --port 8774 --v8`, then run `node tests/v8-ui.cjs` in another terminal.
 - Run `.\.venv\Scripts\python.exe -m tests.e2e_actual` with the supplied travel collection. This writes validation exports and a generated test soundtrack under `output/validation/`. It uses a disposable index and checks that source file paths, sizes, and modification times remain unchanged.
 - Run `node tests/ui-smoke.cjs` against a local server on port 8765 after installing Playwright and Chromium. Override `TRAVELAPP_URL`, `TRAVELAPP_PLAYWRIGHT`, or `TRAVELAPP_CHROME` for local runtime paths. The smoke test uses the supplied Norway subfolder. To check the native window against the same server, run `.\.venv\Scripts\python.exe -m tests.native_smoke`.
 

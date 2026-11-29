@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./icons";
+import { SourcePreferences } from "./source-preferences";
 import { ReplaceMedia } from "./replace-media";
 import { SourceWindow } from "./source-window";
 import type { SourceRange } from "./source-window";
-import { adjustBoundary, api, clock, endpoint, filename, newClip, place, scope, thumbnail } from "./model";
+import { adjustBoundary, api, clock, deleteClip, endpoint, filename, newClip, place, scope, thumbnail } from "./model";
 import type { Clip, Film, Media, Music, Pick, Project, Run, ShotPlan, Style } from "./model";
 
 type Props = {
   project: Project; rows: Media[]; film: Film | null; change(film: Film): void; save(film: Film, target?: string): Promise<void>;
   onSoundtrack(track: Music): void;
   onShotPlan(plan: ShotPlan): Promise<void>;
+  patch(body: object): Promise<void>; patching: boolean;
   preview: string; busy: boolean; pick: Pick; run: Run; action(operation: () => Promise<void>): Promise<void>; alert(text: string, bad?: boolean): void;
 };
 
@@ -70,7 +72,7 @@ function Milliseconds({ label, value, min = 0, max, commit, disabled = false }: 
     }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}/></label>;
 }
 
-export function FilmEditor({ project, rows, film, change, save, onSoundtrack, onShotPlan, preview, busy, pick, run, action, alert }: Props) {
+export function FilmEditor({ project, rows, film, change, save, onSoundtrack, onShotPlan, patch, patching, preview, busy, pick, run, action, alert }: Props) {
   const [music, setMusic] = useState<Music | null>(() => {
     const draft = project.settings.soundtrack_draft;
     return draft && draft.path !== film?.music.path ? draft : film?.music || draft || null;
@@ -95,12 +97,19 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
   const [focused, setFocused] = useState("");
   const [source, setSource] = useState("");
   const [replaceOpen, setReplaceOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [slipOpen, setSlipOpen] = useState(false);
   const [undo, setUndo] = useState<Film[]>([]);
   const [redo, setRedo] = useState<Film[]>([]);
   const audio = useRef<HTMLAudioElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const dragged = useRef("");
+  const lockedUI = busy || deleting;
+  const activeFilm = useRef(film);
+  useEffect(() => {
+    activeFilm.current = film;
+    return () => { activeFilm.current = null; };
+  }, [film]);
   const musicGuide = film?.music;
   useEffect(() => {
     if (musicGuide && musicGuide.path === music?.path) {
@@ -159,13 +168,30 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
     setReplaceOpen(false);
   }
 
-  function remove() {
-    if (!film || !current || film.clips.length < 2) return;
-    const clips = film.clips.filter(clip => clip.id !== current.id);
-    const recipient = Math.min(currentIndex, clips.length - 1);
-    clips[recipient] = { ...clips[recipient], duration_ms: clips[recipient].duration_ms + current.duration_ms, locked: true };
-    edit({ ...film, clips: place(clips), omitted_media_ids: [...new Set([...(film.omitted_media_ids || []), current.media_id])] });
-    setFocused(clips[recipient].id);
+  async function remove() {
+    if (!film || deleting || film.clips.length < 2) return;
+    setDeleting(true);
+    const durations = new Map<string, number>();
+    try {
+      const neighbors = [film.clips[currentIndex + 1], film.clips[currentIndex - 1]];
+      const mainNeighbor = neighbors[0] ?? neighbors[1];
+      const videos = new Set(mainNeighbor?.kind === "video"
+        ? neighbors.filter(clip => clip?.kind === "video").map(clip => clip.media_id) : []);
+      await Promise.allSettled([...videos].map(async media => {
+        const { duration_ms } = await api<{ duration_ms: number }>(endpoint(project.id, "/source-duration/" + media));
+        if (duration_ms > 0) durations.set(media, duration_ms);
+      }));
+      if (activeFilm.current !== film) return;
+      const result = deleteClip(film, currentIndex, durations);
+      if (!result) return;
+      edit(result.film);
+      setFocused(result.focus);
+      const notices = [];
+      if (result.durationUnknown) notices.push("Source duration could not be verified. The existing source window was kept.");
+      if (result.holdMs) notices.push(`The extended clip has a ${clock(result.holdMs, true)} final-frame hold.`);
+      if (result.lockedNeighbors) notices.push("Deletion adjusted an adjacent shot marked Keep this shot when resampling.");
+      if (notices.length) alert(notices.join(" "));
+    } finally { setDeleting(false); }
   }
 
   function seek(ms: number) {
@@ -256,14 +282,14 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
           {music && !!plan.target && <small>{((music.end_ms - music.start_ms) / plan.target / 1000).toFixed(2)} seconds per shot on average
             {(music.end_ms - music.start_ms) / plan.target < 750 ? " · Very fast pacing" : ""}</small>}
         </div>
-        <div className="row wrap"><button className="primary" disabled={busy || loadingMusic || !music || !library.length}
+        <div className="row wrap"><button className="primary" disabled={lockedUI || loadingMusic || !music || !library.length}
           onClick={() => void action(() => generate(false))}>Auto generate</button>
-          <button disabled={busy || loadingMusic || !film || !music || !library.length} onClick={() => void action(() => generate(true))}>Resample unlocked clips</button></div>
+          <button disabled={lockedUI || loadingMusic || !film || !music || !library.length} onClick={() => void action(() => generate(true))}>Resample unlocked clips</button></div>
       </section>
       <section className="panel section viewer"><div className="section-header"><h2>Film preview</h2>
         <div className="row wrap"><label className="check"><input type="checkbox" checked={lowQuality}
           onChange={event => setLowQuality(event.target.checked)}/>Low Quality</label>
-          <button disabled={busy || !film} onClick={() => void action(async () => {
+          <button disabled={lockedUI || !film} onClick={() => void action(async () => {
             if (film) {await save(film); await run("preview", {low_quality: lowQuality});}
           })}>Build playback preview</button></div></div>
         <div className="video-frame">
@@ -280,13 +306,13 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
     </div>
     {film && <section className="panel section timeline-editor"><div className="section-header"><div><h2>Timeline</h2>
       <p>{film.clips.length} {film.clips.length === 1 ? "shot" : "shots"} · {clock(film.duration_ms, true)} · {film.audio_analysis.tempo ? film.audio_analysis.tempo + " BPM" : "Tempo unavailable"}</p></div>
-      <div className="row wrap"><button disabled={busy || !undo.length} onClick={() => { const previous = undo.at(-1)!; setUndo(undo.slice(0, -1)); setRedo([...redo, film]); change(previous); }}>Undo</button>
-        <button disabled={busy || !redo.length} onClick={() => { const next = redo.at(-1)!; setRedo(redo.slice(0, -1)); setUndo([...undo, film]); change(next); }}>Redo</button>
-        <button disabled={busy} onClick={() => void action(async () => {await save(film); alert("Saved film edit.");})}>Save JSON</button>
-        <button disabled={busy} onClick={() => void action(async () => {
+      <div className="row wrap"><button disabled={lockedUI || !undo.length} onClick={() => { const previous = undo.at(-1)!; setUndo(undo.slice(0, -1)); setRedo([...redo, film]); change(previous); }}>Undo</button>
+        <button disabled={lockedUI || !redo.length} onClick={() => { const next = redo.at(-1)!; setRedo(redo.slice(0, -1)); setUndo([...undo, film]); change(next); }}>Redo</button>
+        <button disabled={lockedUI} onClick={() => void action(async () => {await save(film); alert("Saved film edit.");})}>Save JSON</button>
+        <button disabled={lockedUI} onClick={() => void action(async () => {
           const target = await pick("save", "New file path ending in .travel.json"); if (target) {await save(film, target); alert("Saved film JSON.");}
         })}>Save as</button></div>
-    </div><fieldset disabled={busy}>
+    </div><fieldset disabled={lockedUI}>
       <div className="tracks">
         <div className="track-label">Music</div><div className="music-track" onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect(); seek(Math.round((event.clientX - bounds.left) / bounds.width * film.duration_ms));
@@ -312,7 +338,10 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
         <div className="section-header"><div><h3>{filename(current.path)}</h3><small>{clock(current.timeline_ms, true)} · {current.kind}</small></div>
           <div className="row wrap"><button disabled={currentIndex === 0} onClick={() => swap(current.id, film.clips[currentIndex - 1].id)}>Move left</button>
             <button disabled={currentIndex === film.clips.length - 1} onClick={() => swap(current.id, film.clips[currentIndex + 1].id)}>Move right</button>
-            <button className="danger" disabled={film.clips.length === 1} onClick={remove}>Delete clip</button></div></div>
+            <button className="danger" disabled={film.clips.length === 1} onClick={() => void action(remove)}>Delete clip</button></div></div>
+        <div className="row wrap" aria-label="Source sampling preferences">
+          <SourcePreferences project={project} media={current.media_id} patch={patch} action={action} disabled={patching}/>
+        </div>
         <div className="row wrap"><select aria-label="Clip source" value={source} onChange={event => setSource(event.target.value)}>
           <option value="">Choose source media</option>{library.map(row => <option key={row.id} value={row.id}>{filename(row.path)} · {row.event}</option>)}</select>
           <button disabled={!library.length} onClick={() => setReplaceOpen(true)}>Replace</button>

@@ -1,6 +1,24 @@
-# TravelApp V6 implementation status
+# TravelApp implementation status
 
 The upgrade uses the existing media index, project JSON, film editor, and FFmpeg renderer.
+
+## V8.1–V8.5
+
+| Version | Implementation | Verification |
+| --- | --- | --- |
+| V8.1 | `backend/film.py` uses a centered, eased 1.00×–1.04× zoom. FFmpeg rounded the old output-resolution crop to integer positions and aligned them to the subsampled chroma grid. The animation now crops on a 2× 4:4:4 working surface and scales back before overlays and encoding. The zoom filter keeps its own exact frame clock. Only animated-photo shot keys were bumped. | Synthetic line tracking measured lower frame-to-frame acceleration spikes and less total motion. The 156-frame regression covers normal and low-quality playback. A mixed portrait/landscape MP4 verified durations, exact frame count and BT.709 output. |
+| V8.2 | `backend/core.py` validates project settings. `backend/studio.py` filters indexed capture dates before film or book analysis. `backend/film.py` uses full index chronology for surviving locked shots. `frontend/src/library.tsx`, `model.ts` and `style.css` provide the date fields and gallery status. | Tests checked inclusive endpoints, a corrected timestamp crossing a UTC date boundary, unknown dates, disabled behavior, protected footage, Auto/Exact/Approximate counts, Fast/Smart analysis, portable import, and mandatory stills outside the range. |
+| V8.3 | `frontend/src/source-preferences.tsx` shares the existing project-level Pin/Exclude controls between `film.tsx` and `library.tsx`. `main.tsx` supplies the project patch operation and updates the active project on success. | Source preferences retain the existing mutual exclusion and apply to all uses of the source in the project. The clip’s Keep this shot setting is independent. |
+| V8.4 | `backend/api.py` validates and serves the configured image, `main.tsx` and `style.css` render it in the sidebar, and `config.example.json` documents `LogoIcon`. | Format, transparency, path traversal, disguised file content, and missing-image fallback tests cover PNG, JPEG, and WebP. The asset response bypasses browser caching. |
+| V8.5 | `frontend/src/model.ts` extends source ranges within verified bounds. `film.tsx` applies deletion in one edit. `backend/api.py` supplies project-scoped video duration from the current index or a read-only probe. | Boundary and fallback tests covered both extension directions, short and unknown footage, photos, and gap-free timing. Decoded previews and MP4 confirmed the newly added source frames played and the unaffected shot cache was reused. |
+
+The old delete handler added the full slot to the next clip for a first or middle deletion, or to the previous clip for a last deletion. With two clips, the sole remaining clip absorbed the slot. It locked the recipient and left Source In and Source Out unchanged, so the renderer cloned the final frame when the trimmed footage ran out. V8.5 keeps that recipient as the first choice. It extends Source In backward for the next clip and Source Out forward for the previous clip, using the other end of the same source if needed. If that source runs short, the other adjacent clip can take the remainder. A photo can absorb time naturally. If available footage is exhausted, the editor reports the resulting hold. Deletion can extend a locked neighbor and reports when it does so. Resampling still protects that clip.
+
+There is no schema migration. Both version-1 portable edit formats can include optional `sampling_date_range` metadata. Older documents without it retain the project's current setting when imported into that project, and start unrestricted in a new project. Date changes leave the gallery and saved timeline or layout in place. Unknown capture dates require correction for ordinary date-limited sampling. SVG is unsupported. The working resolution makes a cold animated shot more expensive to render, and tiny movement can still step at Low Quality resolution.
+
+V8 regression coverage lives in `tests/test_v8.py`, `tests/v8-timeline.cjs`, and `tests/v8-ui.cjs`. The browser fixture reuses `tests/v6_ui_server.py --v8` and writes to disposable local storage.
+
+Verification passed the TypeScript build, all 32 Python tests, the Node deletion tests, the V7.9 Chromium regression and the V8 Chromium workflow. The V8 browser run loaded a V7.9-shaped project, exercised both editors, checked preferences and undo/redo, built both preview profiles, and exported MP4, PPTX and PDF. The integration MP4 contained 144 BT.709 frames over six seconds with audio. The PDF and editable PPTX each contained four A5 landscape pages. Three separate local server starts served PNG, then JPEG, then the missing-logo fallback using the same frontend build.
 
 ## V7.9 Media Library preview default
 

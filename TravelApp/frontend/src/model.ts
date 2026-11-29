@@ -1,7 +1,9 @@
 export type Page = "projects" | "library" | "film" | "book" | "export";
 export type Label = { label: string; score: number };
+export type SamplingDateRange = { enabled: boolean; start: string; end: string };
+export const unrestrictedDates: SamplingDateRange = { enabled: false, start: "", end: "" };
 export type Preferences = { pinned: string[]; excluded: string[] };
-export type Project = { id: string; name: string; updated: string; folders: string[]; settings: { preferences?: Preferences; suggestions?: Record<string, Media["suggestion"]>; scene_labels?: Record<string, Label[]>; export_settings?: { mode: string; destination: string }; soundtrack_draft?: Music; shot_plan?: ShotPlan } };
+export type Project = { id: string; name: string; updated: string; folders: string[]; settings: { sampling_date_range?: SamplingDateRange; preferences?: Preferences; suggestions?: Record<string, Media["suggestion"]>; scene_labels?: Record<string, Label[]>; export_settings?: { mode: string; destination: string }; soundtrack_draft?: Music; shot_plan?: ShotPlan } };
 export type Branch = { name: string; path: string; children: Branch[] };
 export type Stamp = { source: string; value: string; utc: string | null; confidence: string };
 export type Media = {
@@ -104,6 +106,60 @@ export function adjustBoundary(film: Film, index: number, amount: number) {
   current.duration_ms = boundary - current.timeline_ms;
   current.locked = next.locked = true;
   return { ...film, clips: place(clips) };
+}
+
+export function deleteClip(film: Film, index: number, durations: ReadonlyMap<string, number>) {
+  if (film.clips.length < 2 || !film.clips[index]) return null;
+  const clips = [...film.clips];
+  const [removed] = clips.splice(index, 1);
+  const primary = Math.min(index, clips.length - 1);
+  let remaining = removed.duration_ms;
+
+  // Keep the existing next-then-previous rule. Only try the other adjacent
+  // shot if the primary shot cannot fill the deleted time with real media.
+  for (const neighbor of new Set([primary, index - 1])) {
+    const clip = clips[neighbor];
+    if (!clip || !remaining) continue;
+    if (clip.kind === "image") {
+      clips[neighbor] = { ...clip, duration_ms: clip.duration_ms + remaining, locked: true };
+      remaining = 0;
+      break;
+    }
+    const total = durations.get(clip.media_id) || 0;
+    if (total <= clip.source_in_ms) continue;
+    const additional = Math.min(remaining, Math.max(0, total - clip.duration_ms));
+    if (!additional && neighbor !== primary) continue;
+    const duration = clip.duration_ms + additional;
+    let start = clip.source_in_ms;
+    let end = Math.min(clip.source_out_ms, total);
+    if (neighbor === index) start = Math.max(0, start - additional);
+    end = Math.min(total, Math.max(end, start + duration));
+    start = Math.max(0, Math.min(start, end - duration));
+    if (additional || start !== clip.source_in_ms || end !== clip.source_out_ms) {
+      clips[neighbor] = { ...clip, source_in_ms: start, source_out_ms: end, duration_ms: duration, locked: true };
+    }
+    remaining -= additional;
+  }
+
+  if (remaining) {
+    const clip = clips[primary];
+    clips[primary] = { ...clip, duration_ms: clip.duration_ms + remaining, locked: true };
+  }
+  const recipient = clips[primary];
+  const original = film.clips[primary < index ? primary : primary + 1];
+  const total = durations.get(recipient.media_id);
+  const holdMs = recipient !== original && recipient.kind === "video" ? Math.max(0,
+    recipient.duration_ms - Math.max(0, Math.min(recipient.source_out_ms, total ?? recipient.source_out_ms) - recipient.source_in_ms)) : 0;
+  return {
+    film: { ...film, clips: place(clips), omitted_media_ids: [...new Set([...(film.omitted_media_ids || []), removed.media_id])] },
+    focus: recipient.id,
+    holdMs,
+    durationUnknown: remaining > 0 && total === undefined,
+    lockedNeighbors: clips.some((clip, position) => {
+      const before = film.clips[position < index ? position : position + 1];
+      return clip !== before && before.locked;
+    }),
+  };
 }
 
 export const templates: Record<Template, number> = { cover: 1, chapter: 1, single: 1, pair: 2, grid: 4, closing: 0 };

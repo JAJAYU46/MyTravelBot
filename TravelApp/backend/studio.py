@@ -5,8 +5,8 @@ from threading import RLock
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .book import export_book, generate_book, select_locked_still, validate_book
-from .core import atomic_json, canon, inside
-from .film import build_playback_preview, generate_film, render_film, shot_plan, validate_film
+from .core import atomic_json, canon, inside, sampling_date_range
+from .film import build_playback_preview, generate_film, render_film, shot_plan, trim_range, validate_film
 from .media import inspect, media_rows, scan, timestamp
 from .sampling import analyze_library
 from .previews import indexed_source, source_preview
@@ -18,6 +18,8 @@ def validate_edit(body):
         raise ValueError("Unsupported edit schema version.")
     if not isinstance(body.get("folders"), list) or any(not isinstance(path, str) for path in body["folders"]):
         raise ValueError("An editable project requires a list of source folders.")
+    if "sampling_date_range" in body:
+        sampling_date_range(body["sampling_date_range"])
     if body.get("kind") == "travel":
         return validate_film(body)
     if body.get("kind") == "book":
@@ -44,6 +46,7 @@ class Studio:
         with self.lock:
             state = self.store.project(project)
             edit["project_id"], edit["folders"] = project, state["folders"]
+            self.copy_date_range(edit, state)
             validate_edit(edit)
             internal = self.store.edit_path(project, edit["kind"])
             external = self.store.protect(destination) if destination else None
@@ -59,18 +62,28 @@ class Studio:
                 atomic_json(external, edit, exclusive=True)
             return edit
 
+    @staticmethod
+    def copy_date_range(edit, state):
+        value = state["settings"].get("sampling_date_range")
+        if value:
+            edit["sampling_date_range"] = value
+        else:
+            edit.pop("sampling_date_range", None)
+        return edit
+
     def import_edit(self, path, project=None):
         path = Path(path)
         with path.open(encoding="utf-8-sig") as file:
             edit = validate_edit(json.load(file))
         paths = [str(Path(ref["path"]).expanduser().resolve().parent) for ref in references(edit)]
         folders = self.store.source_folders([*edit["folders"], *paths])
+        settings = {"sampling_date_range": edit["sampling_date_range"]} if "sampling_date_range" in edit else None
         if project:
             state = self.store.project(project)
             folders = self.store.source_folders([*state["folders"], *folders])
-            project = self.store.project(project, folders=folders)
+            project = self.store.project(project, folders=folders, settings=settings)
         else:
-            project = self.store.project(name=path.name.rsplit(".", 2)[0], folders=folders)
+            project = self.store.project(name=path.name.rsplit(".", 2)[0], folders=folders, settings=settings)
         return project, self.save(project["id"], edit)
 
     def relink(self, project, old_root, new_root):
@@ -198,8 +211,24 @@ class Studio:
             if action == "book" and options["settings"].get("lock_video_media"):
                 required, still_warnings = self.locked_video_frames(state, available, report)
                 available = [item for item in available if item["kind"] == "image"]
+            date_range = state["settings"].get("sampling_date_range", {}) if action != "analyze" else {}
+            chronological_ids = None
+            if date_range.get("enabled"):
+                if action == "film":
+                    chronological_ids = [item["id"] for item in available]
+                def in_range(item):
+                    day = item.get("day")
+                    return day and date_range["start"] <= day <= date_range["end"]
+
+                unknown = sum(not item.get("day") for item in available)
+                available = [item for item in available if in_range(item)]
+                outside = sum(not in_range(item) for item in required)
+                if outside:
+                    still_warnings.insert(0, f"Kept {outside} mandatory film still(s) outside the sampling range or without a capture date.")
+                if unknown:
+                    still_warnings.append(f"Skipped {unknown} media source(s) with unknown capture dates for date-range sampling.")
             items, warnings = self.analyzed(project, options, report, available)
-            warnings += still_warnings
+            warnings = still_warnings + warnings if date_range.get("enabled") else warnings + still_warnings
             result = {"warnings": warnings, "analyzed": len(items),
                       "suggestions": {item["id"]: item["suggestion"] for item in items if "suggestion" in item}}
             if options.get("mode") == "smart":
@@ -208,16 +237,24 @@ class Studio:
                 store.project(project, settings={"suggestions": result["suggestions"], "scene_labels": result["scene_labels"]})
             if action == "film":
                 plan = shot_plan(options.get("shot_plan", state["settings"].get("shot_plan")))
-                previous = self.load(project, "travel") if options.get("resample") or plan["mode"] != "auto" else None
+                previous = self.load(project, "travel") if (
+                    options.get("resample") or plan["mode"] != "auto" or date_range.get("enabled")) else None
+                if date_range.get("enabled") and not items:
+                    locked_ms = sum(clip["duration_ms"] for clip in (previous or {}).get("clips", []) if clip.get("locked"))
+                    start, end = trim_range(options["music"])
+                    if not previous or locked_ms != end - start:
+                        raise ValueError("No usable media matches the capture-date range. Widen or clear the range.")
                 seed = (previous.get("seed", 0) + 1) if previous and options.get("resample") else 0
                 generated = generate_film(state, items, options["music"], options["style"], seed, previous,
-                                          options.get("ambient", False), plan)
+                                          options.get("ambient", False), plan, chronological_ids=chronological_ids)
                 if previous:
                     generated["render"] = {**previous["render"], "ambient": options.get("ambient", False)}
                     generated["snap"] = previous.get("snap", True)
                 result["edit"] = self.save(project, generated)
             if action == "book":
                 settings = options["settings"]
+                if date_range.get("enabled") and not items and not required:
+                    raise ValueError("No usable media matches the capture-date range. Widen or clear the range.")
                 edit = generate_book(state, items, settings, required)
                 if len(required) > (settings["pages"] - 2) * settings["density"]:
                     result["warnings"].append(f"Expanded the layout to include all {len(required)} available film stills.")
@@ -249,7 +286,7 @@ class Studio:
         for kind, edit in (("travel", film), ("book", book)):
             if edit:
                 path = folder / f"{name}.{kind}.json"
-                atomic_json(path, edit)
+                atomic_json(path, self.copy_date_range(dict(edit), state))
                 record(f"{kind}.json", path)
         for index, kind in enumerate(formats):
             def stage(current, total, message):

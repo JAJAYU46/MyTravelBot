@@ -16,7 +16,7 @@ const tabs: { id: Page; label: string; title: string; detail: string }[] = [
   { id: "export", label: "Export", title: "Export your project", detail: "Render your film, photobook, or both from the saved edits." },
 ];
 
-type Status = { source: string; output: string; library_low_quality: boolean; tools: Record<string, boolean> };
+type Status = { source: string; output: string; library_low_quality: boolean; logo_url?: string | null; tools: Record<string, boolean> };
 type Desktop = Window & { pywebview?: { api: { pick(kind: string): Promise<string | null> } } };
 
 function App() {
@@ -27,6 +27,7 @@ function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
+  const [logoFailed, setLogoFailed] = useState(false);
   const preferenceWrites = useRef<Promise<unknown>>(Promise.resolve());
   const [tree, setTree] = useState<Branch | null>(null);
   const [media, setMedia] = useState<Media[]>([]);
@@ -158,7 +159,10 @@ function App() {
   async function patchProject(body: object) {
     if (!project) return;
     setPatching(true);
-    try { setProject(await api<Project>(endpoint(project.id), "PATCH", body)); }
+    try {
+      const updated = await api<Project>(endpoint(project.id), "PATCH", body);
+      setProject(active => active?.id === updated.id ? updated : active);
+    }
     finally { setPatching(false); }
   }
 
@@ -206,7 +210,9 @@ function App() {
 
   return <div className="workspace">
     <aside className="sidebar">
-      <div className="brand"><span className="brand-mark"><Icon name="compass" size={24}/></span><div><strong>TravelApp</strong><small>Travel Memory Studio</small></div></div>
+      <div className="brand">{status?.logo_url && !logoFailed
+        ? <span className="brand-mark custom-logo"><img alt="" src={status.logo_url} onError={() => setLogoFailed(true)}/></span>
+        : <span className="brand-mark"><Icon name="compass" size={24}/></span>}<div><strong>TravelApp</strong><small>Travel Memory Studio</small></div></div>
       <nav aria-label="Workspace">{tabs.map(item => <button key={item.id} className={page === item.id ? "nav-item active" : "nav-item"}
         aria-current={page === item.id ? "page" : undefined} disabled={item.id !== "projects" && !project}
         onClick={() => { setPage(item.id); setMessage(null); }}><Icon name={item.id}/><span>{item.label}</span></button>)}</nav>
@@ -278,7 +284,7 @@ function App() {
           correct={async (id, value) => { await api(endpoint(project.id, "/media/" + id), "PATCH", { value });
             setMedia(await api<Media[]>(endpoint(project.id, "/media"))); }} />}
         {project && page === "film" && <FilmEditor key={project.id} project={project} rows={media} film={film}
-          onShotPlan={plan => patchProject({settings: {shot_plan: plan}})}
+          patch={patchProject} patching={patching} onShotPlan={plan => patchProject({settings: {shot_plan: plan}})}
           onSoundtrack={track => setProject(active => active?.id === project.id ?
             {...active, settings: {...active.settings, soundtrack_draft: track}} : active)}
           change={editChanged} save={save} preview={preview} busy={busy} pick={pick}

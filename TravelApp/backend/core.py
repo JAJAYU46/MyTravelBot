@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import tempfile
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,6 +17,22 @@ DATA, CACHE, OUTPUT = (ROOT / name for name in ("data", "cache", "output"))
 def config():
     path = ROOT / "config.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def sampling_date_range(value):
+    message = "Enter valid From and To dates in YYYY-MM-DD order to enable date-range sampling."
+    if not isinstance(value, dict) or type(value.get("enabled")) is not bool:
+        raise ValueError(message)
+    start, end = value.get("start", ""), value.get("end", "")
+    try:
+        for bound in (start, end):
+            if type(bound) is not str or (bound and date.fromisoformat(bound).isoformat() != bound):
+                raise ValueError(message)
+    except ValueError:
+        raise ValueError(message) from None
+    if (start and end and start > end) or (value["enabled"] and not (start and end)):
+        raise ValueError(message)
+    return {"enabled": value["enabled"], "start": start, "end": end}
 
 
 def executable(name, required=True):
@@ -149,6 +166,8 @@ class Store:
 
     def project(self, project_id=None, name=None, folders=None, settings=None):
         with self.db() as db:
+            if project_id is not None and any(value is not None for value in (name, folders, settings)):
+                db.execute("BEGIN IMMEDIATE")
             if project_id is None:
                 project_id = uuid4().hex
                 db.execute("INSERT INTO projects(id,name) VALUES (?,?)", (project_id, name or "Untitled trip"))
@@ -164,6 +183,8 @@ class Store:
                     project["folders"] = self.source_folders(folders)
                     db.executemany("INSERT OR IGNORE INTO roots VALUES (?)", [(path,) for path in project["folders"]])
                 if settings is not None:
+                    if "sampling_date_range" in settings:
+                        settings = {**settings, "sampling_date_range": sampling_date_range(settings["sampling_date_range"])}
                     project["settings"].update(settings)
                 db.execute("UPDATE projects SET name=?,folders=?,settings=?,updated=CURRENT_TIMESTAMP WHERE id=?",
                            (project["name"], json.dumps(project["folders"]), json.dumps(project["settings"]), project_id))

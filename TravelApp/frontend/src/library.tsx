@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Icon } from "./icons";
+import { emptyPreferences, SourcePreferences } from "./source-preferences";
 import { MediaNavigation, MediaPreview, useMediaKeys } from "./media-preview";
-import { clock, filename, scope, thumbnail, api } from "./model";
+import { clock, filename, scope, thumbnail, api, unrestrictedDates } from "./model";
 import type { Branch, Media, Pick, Project, Run } from "./model";
 
 type Props = {
@@ -54,6 +55,16 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
   const [time, setTime] = useState("");
   const [limit, setLimit] = useState(36);
   const selected = project.folders;
+  const savedRange = project.settings.sampling_date_range ?? unrestrictedDates;
+  const [range, setRange] = useState(savedRange);
+  useEffect(() => setRange(savedRange), [savedRange.enabled, savedRange.start, savedRange.end]);
+  const invalidRange = (range.enabled && (!range.start || !range.end)) ||
+    (!!range.start && !!range.end && range.start > range.end);
+  const rangeChanged = range.enabled !== savedRange.enabled || range.start !== savedRange.start || range.end !== savedRange.end;
+  const applyRange = (value: typeof range) => action(async () => {
+    await patch({ settings: { sampling_date_range: value } });
+    setRange(value);
+  });
   useEffect(() => {
     let live = true;
     const externalRoots = selected.filter(root => !tree || !scope(root, tree.path));
@@ -64,7 +75,7 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
       });
     return () => { live = false; };
   }, [selected, tree]);
-  const preferences = project.settings.preferences || { pinned: [], excluded: [] };
+  const preferences = project.settings.preferences ?? emptyPreferences;
 
 
   function toggle(path: string) {
@@ -109,15 +120,6 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
   };
   const move = (step: number) => { if (visible[position + step]) choose(visible[position + step], true); };
   useMediaKeys(focus ? () => setFocused(null) : null, move);
-  async function preference(key: "pinned" | "excluded") {
-    if (!focus) return;
-    const opposite = key === "pinned" ? "excluded" : "pinned";
-    const present = preferences[key].includes(focus.id);
-    await patch({ settings: { preferences: { ...preferences,
-      [key]: present ? preferences[key].filter(id => id !== focus.id) : [...preferences[key], focus.id],
-      [opposite]: present ? preferences[opposite] : preferences[opposite].filter(id => id !== focus.id),
-    } } });
-  }
 
   return <div className="library-layout">
     <aside className="panel section source-panel"><div className="section-header"><h2>Source folders</h2><Icon name="folder"/></div>
@@ -157,6 +159,28 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
             setQualityOverride(null);
             onLowQuality(event.target.checked);
           }}/>Low Quality</label>
+        <form className="sampling-range" onSubmit={event => {
+          event.preventDefault();
+          if (rangeChanged && !invalidRange) void applyRange(range);
+        }}>
+          <fieldset disabled={busy}>
+            <label className="check"><input type="checkbox" checked={range.enabled}
+              onChange={event => setRange({ ...range, enabled: event.target.checked })}/>Use Date Range for Sampling</label>
+            <div className="row wrap">
+              <label>From <input type="date" value={range.start} max={range.end || undefined}
+                onChange={event => setRange({ ...range, start: event.target.value })}/></label>
+              <label>To <input type="date" value={range.end} min={range.start || undefined}
+                onChange={event => setRange({ ...range, end: event.target.value })}/></label>
+              <button disabled={!rangeChanged || invalidRange} type="submit">Apply</button>
+              <button className="quiet" type="button" disabled={!savedRange.enabled && !range.enabled && !range.start && !range.end}
+                onClick={() => void applyRange(unrestrictedDates)}>Clear Date Range</button>
+            </div>
+            {invalidRange && <small className="error-text">Enter both dates with From on or before To.</small>}
+            <p>{savedRange.enabled
+              ? `Sampling ${savedRange.start} through ${savedRange.end}. ${rows.filter(row => row.kind && !row.missing && !row.day).length} sources with unknown capture dates are skipped.`
+              : "Sampling uses all capture dates."} The gallery still shows media from all dates.</p>
+          </fieldset>
+        </form>
         {focus && <div className="selection-editor">
           <div className="section-header"><div className="grow"><h3>{filename(focus.path)}</h3><small>
             {focus.capture ? focus.capture.confidence + " confidence · " + focus.capture.source.replaceAll("_", " ") : "Unknown capture time"}
@@ -169,8 +193,7 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
           <div className="row wrap"><input aria-label="Capture timestamp" placeholder="2026-02-05T12:30:00+01:00" value={time} onChange={event => setTime(event.target.value)}/>
             <button disabled={!time.trim()} onClick={() => void action(() => correct(focus.id, time.trim()))}>Set timestamp</button>
             {focus.manual && <button className="quiet" onClick={() => void action(async () => { await correct(focus.id, null); setTime(""); })}>Restore timestamp</button>}
-            <button onClick={() => void action(() => preference("pinned"))}>{preferences.pinned.includes(focus.id) ? "Unpin" : "Pin"}</button>
-            <button onClick={() => void action(() => preference("excluded"))}>{preferences.excluded.includes(focus.id) ? "Restore to sampling" : "Exclude"}</button></div>
+            <SourcePreferences project={project} media={focus.id} patch={patch} action={action} disabled={busy}/></div>
           {Object.values(focus.timestamps).some(Boolean) && <details><summary>Available timestamps</summary><dl>{Object.entries(focus.timestamps)
             .filter((entry): entry is [string, NonNullable<Media["capture"]>] => !!entry[1]).map(([key, stamp]) =>
               <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{stamp.value}</dd></div>)}</dl></details>}
