@@ -118,6 +118,27 @@ class IncrementalPreviewTests(unittest.TestCase):
         Image.new("RGB", (160, 90), "purple").save(photo)
         self.build(2, 1)
 
+    def test_low_quality_has_independent_video_cache_and_keeps_ambient(self):
+        self.fixture()
+        normal, _ = self.build(0, 3)
+        def low():
+            return self.studio.task(self.project, "preview", {"low_quality": True}, lambda *_: None)
+        small = low()
+        self.assertEqual(small["preview_cache"]["rendered_shots"], 3)
+        self.assertEqual(small["preview_cache"]["reused_ambient"], 3)
+        path = normal.parent / (small["preview"].rsplit("/", 1)[1] + ".mp4")
+        self.assertNotEqual(path, normal)
+        track = next(stream for stream in probe(path)["streams"] if stream["codec_type"] == "video")
+        self.assertEqual((track["width"], track["height"]), (160, 90))
+        self.assertTrue(low()["preview_cache"]["full_cache_hit"])
+        first = self.edit["clips"][0]
+        first["rotation_degrees"] = 90
+        self.studio.save(self.project, self.edit)
+        edited = low()["preview_cache"]
+        self.assertEqual((edited["reused_shots"], edited["rendered_shots"]), (2, 1))
+        self.build(2, 1)
+        self.assertEqual(film.render_dimensions({"width": 1080, "height": 1920}, True, True), (90, 160))
+
     def test_cache_budget_evicts_the_oldest_artifact(self):
         cache = PreviewCache(self.store.cache)
         scratch = self.store.cache / "scratch"

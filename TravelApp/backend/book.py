@@ -5,9 +5,11 @@ from uuid import uuid4
 
 from PIL import ImageColor
 
-from .core import config
-from .film import reference
-from .sampling import open_frame, select
+from .colors import COLOR_VERSION
+from .core import atomic_json, config
+from .film import fingerprint, reference
+from .media import chronology
+from .sampling import metrics, open_frame, rotate_picture, select, thumbnail
 
 THEMES = {
     "Alpine": {"background": "#F1F5FA", "color": "#102948"},
@@ -29,13 +31,51 @@ def new_page(template, title="", photos=None, theme="Alpine", caption=""):
             "caption": caption, "photos": photos or [], **THEMES[theme]}
 
 
-def photo_reference(item):
+def photo_reference(item, fitting="crop"):
+    provenance = {key: item[key] for key in ("film_clip_id", "source_in_ms", "source_out_ms") if key in item}
     return {**reference(item), "frame_ms": item["analysis"].get("frame_ms", 0), "crop_x": .5,
-            "crop_y": .5, "fit": "crop"}
+            "crop_y": .5, "fit": fitting, "placement_id": uuid4().hex, **provenance}
 
 
-def generate_book(project, items, settings):
-    if not items:
+def select_locked_still(store, item, start, end, checkpoint):
+    """Pick a frame in an edited source window, using a bounded number of seeks."""
+    import hashlib
+    import json
+    from subprocess import SubprocessError
+
+    stamp = fingerprint(item["path"])
+    key = hashlib.sha256(repr(("locked-book-frame-v1", COLOR_VERSION, stamp, start, end)).encode()).hexdigest()
+    cache_path = store.cache / "book-frames" / f"{key}.json"
+    try:
+        frame = json.loads(cache_path.read_text(encoding="utf-8"))["frame_ms"]
+        if type(frame) is int and start <= frame < end:
+            return frame
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    offsets = dict.fromkeys([start + min(end - start - 1, round((end - start) * part))
+                             for part in (.2, .5, .75)] + [start])
+    candidates = []
+    for frame in offsets:
+        checkpoint()
+        try:
+            picture = open_frame(item["path"], "video", frame, display_color=True, end_ms=end)
+        except (OSError, ValueError, SubprocessError):
+            continue
+        stats = metrics(picture)
+        luminance = picture.convert("L").resize((1, 1)).getpixel((0, 0))
+        candidates.append(((luminance > 18, stats["sharpness"] > .18, stats["quality"]), frame))
+    if not candidates:
+        raise ValueError("No decodable still lies inside the edited source window.")
+    frame = max(candidates)[1]
+    if fingerprint(item["path"]) != stamp:
+        raise ValueError("The source changed while selecting a still. Try regenerating the layout.")
+    thumbnail(store, item, frame)
+    atomic_json(cache_path, {"frame_ms": frame})
+    return frame
+
+
+def generate_book(project, items, settings, required=()):
+    if not items and not required:
         raise ValueError("Scan at least one usable source before generating a book.")
     title, page_count, density = settings["title"], settings["pages"], settings["density"]
     if type(page_count) is not int or not 3 <= page_count <= 60 or type(density) is not int or not 1 <= density <= 4:
@@ -43,23 +83,31 @@ def generate_book(project, items, settings):
     if not isinstance(title, str) or not title.strip():
         raise ValueError("Enter a title for the photobook.")
     theme, grouping = settings["theme"], settings["grouping"]
-    selected = select(items, max(1, (page_count - 2) * density), "book",
-                      project["settings"].get("preferences"), settings.get("seed", 0))
+    fitting = settings.get("default_photo_fitting", "crop")
+    if fitting not in ("fit", "crop"):
+        raise ValueError("Choose Fit Photo or Fill Frame.")
+    capacity = (page_count - 2) * density
+    if required:
+        items = [item for item in items if item["kind"] == "image"]
+    slots = max(0, capacity - len(required))
+    optional = select(items, slots, "book", project["settings"].get("preferences"), settings.get("seed", 0)) if slots else []
+    selected = sorted([*required, *optional], key=lambda item: (*chronology(item), item["analysis"].get("frame_ms", 0)))
     if not selected:
         raise ValueError("All available media is excluded.")
     days = sorted({item["day"] for item in selected if item["day"]})
     dates = (days[0] + " – " + days[-1]) if len(days) > 1 else (days[0] if days else "")
-    cover = max(selected, key=lambda item: (item["kind"] == "image", item["analysis"]["quality"]))
-    pages = [new_page("cover", title, [photo_reference(cover)], theme, dates)]
+    cover = max(optional, key=lambda item: (item["kind"] == "image", item["analysis"]["quality"]), default=None)
+    pages = [new_page("cover", title, [photo_reference(cover, fitting)] if cover else [], theme, dates)]
     groups = {}
     for item in selected:
         label = item["day"] if grouping == "date" else item["event"] if grouping == "folder" else ""
         groups.setdefault(label or "", []).append(item)
     for label, group in groups.items():
         if label and len(group) > density and len(pages) < page_count - 2:
-            pages.append(new_page("chapter", label, [photo_reference(group[0])], theme))
+            chapter_picture = next((item for item in group if "film_clip_id" not in item), None)
+            pages.append(new_page("chapter", label, [photo_reference(chapter_picture, fitting)] if chapter_picture else [], theme))
         for offset in range(0, len(group), density):
-            photos = [photo_reference(item) for item in group[offset:offset + density]]
+            photos = [photo_reference(item, fitting) for item in group[offset:offset + density]]
             template = "single" if len(photos) == 1 else "pair" if len(photos) == 2 else "grid"
             caption = f"{group[offset]['gps'][0]:.4f}, {group[offset]['gps'][1]:.4f}" if (
                 settings.get("coordinates") and group[offset].get("gps")) else ""
@@ -76,6 +124,10 @@ def validate_book(book):
         "portrait", "landscape"
     ) or settings.get("font", "sans") not in FONT_FAMILIES:
         raise ValueError("Choose an A4 or A5 book in portrait or landscape format and a supported typeface.")
+    if "lock_video_media" in settings and type(settings["lock_video_media"]) is not bool:
+        raise ValueError("Lock Video Media must be on or off.")
+    if settings.get("default_photo_fitting", "crop") not in ("fit", "crop"):
+        raise ValueError("Choose Fit Photo or Fill Frame.")
     if not isinstance(book.get("book_id"), str) or not isinstance(book.get("pages"), list) or not book["pages"]:
         raise ValueError("A photobook requires an ID and one or more pages.")
     ids = set()
@@ -100,6 +152,13 @@ def validate_book(book):
                 type(photo.get(key)) not in (float, int) or not 0 <= photo[key] <= 1 for key in ("crop_x", "crop_y")
             ) or type(photo.get("frame_ms")) is not int or photo["frame_ms"] < 0:
                 raise ValueError("Invalid photo reference or crop.")
+            rotation = photo.get("rotation_degrees", 0)
+            if type(rotation) is not int or rotation not in (0, 90, 180, 270):
+                raise ValueError("Photo rotation must be 0, 90, 180, or 270 degrees.")
+            if "film_clip_id" in photo and (photo["kind"] != "video" or not isinstance(photo["film_clip_id"], str)
+                    or any(type(photo.get(key)) is not int for key in ("source_in_ms", "source_out_ms"))
+                    or not 0 <= photo["source_in_ms"] <= photo["frame_ms"] < photo["source_out_ms"]):
+                raise ValueError("A timeline still must be inside its saved source window.")
     book["size_mm"] = list(dimensions(settings))
     return book
 
@@ -244,7 +303,8 @@ def export_book(book, format, target, report=lambda *args: None):
                 source = Path(photo["path"])
                 if not source.is_file():
                     raise ValueError(f"Relink the missing source {source.name} before exporting.")
-                image = open_frame(source, photo["kind"], photo["frame_ms"], resolution=2600)
+                image = open_frame(source, photo["kind"], photo["frame_ms"], resolution=2600, display_color=True)
+                image = rotate_picture(image, photo.get("rotation_degrees", 0))
                 (x, y, w, h), crop = photo_geometry(image, rect, photo)
                 if format == "pptx":
                     data = io.BytesIO()

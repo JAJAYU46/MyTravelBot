@@ -3,19 +3,27 @@ import { Icon } from "./icons";
 import { MediaNavigation, MediaPreview, useMediaKeys } from "./media-preview";
 import { SourceWindow, sourceRange } from "./source-window";
 import type { SourceRange } from "./source-window";
-import { clock, filename, thumbnail } from "./model";
-import type { Clip, Media } from "./model";
+import { bookStill, clock, filename, representativeFrame, thumbnail } from "./model";
+import type { Clip, Media, Photo } from "./model";
 
-export function ReplaceMedia({ clip, rows, project, close, confirm }: {
-  clip: Clip; rows: Media[]; project: string; close(): void; confirm(row: Media, range?: SourceRange): void;
-}) {
+type CandidateDialog = { rows: Media[]; project: string; close(): void } & (
+  {clip: Clip; placement?: never; confirm(row: Media, range?: SourceRange): void} |
+  {clip?: never; placement: Photo; confirm(row: Media, time: number): void}
+);
+
+export function ReplaceMedia(props: CandidateDialog) {
+  const {clip, placement, rows, project, close} = props;
+  const reference = clip || placement;
   const modal = useRef<HTMLDialogElement>(null);
   const active = useRef<HTMLButtonElement>(null);
-  const original = rows.find(row => row.id === clip.media_id);
+  const original = rows.find(row => row.id === reference.media_id);
   const [id, setId] = useState(original?.id || rows[0]?.id || "");
   const [query, setQuery] = useState("");
   const [type, setType] = useState("all");
   const [sort, setSort] = useState("capture");
+  const [frames, setFrames] = useState<Record<string, number>>({});
+  const [loadedStill, setLoadedStill] = useState("");
+  const [failedStill, setFailedStill] = useState("");
   const [ranges, setRanges] = useState<Record<string, SourceRange>>({});
   const [sameDay, setSameDay] = useState(false);
   const candidates = rows.filter(row => (type === "all" || row.kind === type) &&
@@ -24,7 +32,11 @@ export function ReplaceMedia({ clip, rows, project, close, confirm }: {
   if (sort === "name") candidates.sort((a, b) => filename(a.path).localeCompare(filename(b.path)));
   const index = Math.max(0, candidates.findIndex(row => row.id === id));
   const candidate = candidates[index];
-  const range = candidate?.kind === "video" && candidate.duration_ms ?
+  const frameFor = (row: Media) => frames[row.id] ??
+    (placement?.media_id === row.id ? placement.frame_ms : representativeFrame(row));
+  const time = candidate ? frameFor(candidate) : 0;
+  const largeStill = placement && candidate ? bookStill(project, candidate.id, time, 0, true) : "";
+  const range = clip && candidate?.kind === "video" && candidate.duration_ms ?
     ranges[candidate.id] || sourceRange(candidate.id === clip.media_id ? clip.source_in_ms : 0, candidate.duration_ms, clip.duration_ms) : undefined;
   const move = (step: number) => {
     const next = candidates[index + step];
@@ -38,7 +50,7 @@ export function ReplaceMedia({ clip, rows, project, close, confirm }: {
     event.preventDefault(); close();
   }}>
     <div className="section-header"><div><h2 id="replace-heading">Replace media</h2>
-      <p>{filename(clip.path)} · Current slot {clock(clip.duration_ms, true)}</p></div>
+      <p>{filename(reference.path)}{clip && " · Current slot " + clock(clip.duration_ms, true)}</p></div>
       <button className="quiet small" aria-label="Close replacement browser" onClick={close}><Icon name="close"/></button></div>
     <div className="row wrap filters">
       <input autoFocus aria-label="Search replacements" placeholder="Search filenames" value={query} onChange={event => setQuery(event.target.value)}/>
@@ -52,7 +64,24 @@ export function ReplaceMedia({ clip, rows, project, close, confirm }: {
         onChange={event => setSameDay(event.target.checked)}/>Same day</label>}
     </div>
     {candidate ? <>
-      {range ? <SourceWindow key={candidate.id} project={project} row={candidate} slot={clip.duration_ms} range={range}
+      {placement ? <>
+        <div className="source-preview">
+          <img key={largeStill} alt={filename(candidate.path)} src={largeStill}
+            onLoad={() => setLoadedStill(largeStill)} onError={() => setFailedStill(largeStill)}/>
+          {failedStill === largeStill && <p className="preview-state" role="alert">Unable to extract this frame. Try an earlier timestamp.</p>}
+        </div>
+        {candidate.kind === "video" && <label className="field compact"><span>Still frame time (s)</span>
+          <input key={candidate.id + ":" + time} aria-label="Still frame time (s)" type="number" min={0} step=".001" max={Math.max(0, (candidate.duration_ms || 0) - 1) / 1000}
+            defaultValue={(time / 1000).toFixed(3)} onBlur={event => {
+              const value = Math.round(Number(event.currentTarget.value) * 1000);
+              if (Number.isFinite(value)) {
+                const next = Math.min(Math.max(0, (candidate.duration_ms || 0) - 1), Math.max(0, value));
+                setFrames(old => ({...old, [candidate.id]: next}));
+                event.currentTarget.value = (next / 1000).toFixed(3);
+              }
+            }} onKeyDown={event => {if (event.key === "Enter") event.currentTarget.blur();}}/>
+          <small>Selected frame {clock(time, true)} · Source {clock(candidate.duration_ms || 0, true)}</small></label>}
+      </> : range && clip ? <SourceWindow key={candidate.id} project={project} row={candidate} slot={clip.duration_ms} range={range}
         commit={value => setRanges(previous => ({...previous, [candidate.id]: value}))}/> :
         <MediaPreview key={candidate.id} project={project} row={candidate}/>}
       <MediaNavigation index={index} count={candidates.length} move={move}/>
@@ -60,8 +89,10 @@ export function ReplaceMedia({ clip, rows, project, close, confirm }: {
         {candidates.slice(start, start + 21).map(row => <button key={row.id} title={filename(row.path)}
           ref={row.id === candidate.id ? active : undefined} aria-pressed={row.id === candidate.id}
           className={row.id === candidate.id ? "selected" : ""} onClick={() => setId(row.id)}>
-          <img loading="lazy" src={thumbnail(project, row.id)} alt=""/>
+          <img loading="lazy" src={placement ? bookStill(project, row.id, frameFor(row)) : thumbnail(project, row.id)} alt=""/>
           <span>{filename(row.path)}</span>
+          {placement && <small title={row.capture?.value || "Unknown capture time"}>
+            {row.kind === "video" ? "Video" : "Photo"} · {row.day || "Unknown"}</small>}
         </button>)}
       </div>
       <p><strong>{filename(candidate.path)}</strong> · {candidate.kind === "video" ? "Video" : "Photo"}
@@ -70,6 +101,10 @@ export function ReplaceMedia({ clip, rows, project, close, confirm }: {
 
     </> : <p>No media matches these filters.</p>}
     <div className="row end"><button onClick={close}>Cancel</button>
-      <button className="primary" disabled={!candidate} onClick={() => {if (candidate) confirm(candidate, range);}}>Confirm replace</button></div>
+      <button className="primary" disabled={!candidate || (!!placement && loadedStill !== largeStill)} onClick={() => {
+        if (!candidate) return;
+        if (props.placement) props.confirm(candidate, time);
+        else props.confirm(candidate, range);
+      }}>Confirm replace</button></div>
   </dialog>;
 }

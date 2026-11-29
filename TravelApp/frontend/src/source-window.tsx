@@ -18,6 +18,7 @@ export function SourceWindow({project, row, slot, range, commit}: {
   const [draft, setDraft] = useState<SourceRange | null>(null);
   const [loop, setLoop] = useState(false);
   const [playWindow, setPlayWindow] = useState(false);
+  const [playerEpoch, setPlayerEpoch] = useState(0);
   const [ready, setReady] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const dragging = useRef<number | null>(null);
@@ -48,7 +49,7 @@ export function SourceWindow({project, row, slot, range, commit}: {
     };
     if (node.requestVideoFrameCallback) frame = node.requestVideoFrameCallback(check);
     return () => { if (frame) node.cancelVideoFrameCallback(frame); };
-  }, [playWindow, loop, start, end]);
+  }, [playWindow, loop, start, end, playerEpoch]);
 
   const atPointer = (event: React.PointerEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -60,7 +61,7 @@ export function SourceWindow({project, row, slot, range, commit}: {
       <small>{filename(row.path)} · Full source {clock(total, true)} · Fixed timeline slot {clock(slot, true)}</small>
     </div></div>
     <MediaPreview key={row.id} project={project} row={row} video={video} onReady={event => {
-      setReady(true); event.currentTarget.currentTime = start / 1000;
+      setReady(true); setPlayerEpoch(epoch => epoch + 1); event.currentTarget.currentTime = start / 1000;
     }} onTime={event => {
       const node = event.currentTarget;
       if (playWindow && !node.requestVideoFrameCallback && node.currentTime >= end / 1000) {

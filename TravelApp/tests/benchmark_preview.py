@@ -11,7 +11,7 @@ from backend.core import ROOT, Store
 from backend.studio import Studio
 
 
-def benchmark(portable, shot_count):
+def benchmark(portable, shot_count, low=False):
     work = ROOT / "cache"
     work.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=work, prefix="preview-benchmark-") as temporary:
@@ -31,11 +31,11 @@ def benchmark(portable, shot_count):
         def build(label):
             studio.save(project["id"], edit)
             start = time.perf_counter()
-            result = studio.task(project["id"], "preview", {}, lambda *_: None)
+            result = studio.task(project["id"], "preview", {"low_quality": low}, lambda *_: None)
             print(json.dumps({"build": label, "seconds": round(time.perf_counter() - start, 3),
                               **result["preview_cache"]}), flush=True)
 
-        print(json.dumps({"shots": len(edit["clips"]), "preview_width": 640}), flush=True)
+        print(json.dumps({"shots": len(edit["clips"]), "preview_width": 160 if low else 640}), flush=True)
         build("cold")
         build("warm")
         shot = edit["clips"][min(7, len(edit["clips"]) - 1)]
@@ -47,5 +47,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("portable", type=Path)
     parser.add_argument("--shots", type=int)
+    parser.add_argument("--low-quality", action="store_true")
     args = parser.parse_args()
-    benchmark(args.portable, args.shots)
+    benchmark(args.portable, args.shots, args.low_quality)

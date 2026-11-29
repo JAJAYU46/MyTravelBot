@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from uuid import uuid4
 import json
 
-from .colors import FRAME_TAGS, OUTPUT_TAGS, display_photo, video_color, video_normalization, video_track
+from .colors import COLOR_VERSION, FRAME_TAGS, OUTPUT_TAGS, display_photo, video_color, video_normalization, video_track
 from .core import inside
 from .film import ffmpeg
 from .media import probe, signature
@@ -32,7 +32,7 @@ def indexed_source(store, project, media):
     return None
 
 
-def source_preview(store, item, proxy=False, prepare=True, checkpoint=lambda: None):
+def source_preview(store, item, proxy=False, prepare=True, checkpoint=lambda: None, low=False):
     source = Path(item["path"])
     stat = source.stat()
     revision = {**item, "size": stat.st_size, "mtime": stat.st_mtime_ns}
@@ -42,13 +42,14 @@ def source_preview(store, item, proxy=False, prepare=True, checkpoint=lambda: No
         video = video_track(metadata)
         supported_audio = all(stream.get("codec_name") in ("aac", "mp3", "opus")
                               for stream in metadata["streams"] if stream["codec_type"] == "audio")
-        if not proxy and source.suffix.lower() == ".mp4" and supported_audio and video.get("codec_name") == "h264" and (
+        if not low and not proxy and source.suffix.lower() == ".mp4" and supported_audio and video.get("codec_name") == "h264" and (
                 video_color(video) == ("sdr", 1, 1, 1, "limited")):
             return source, "video/mp4"
     suffix = "jpg" if kind == "image" else "mp4"
     directory = store.cache / "source-previews"
     directory.mkdir(parents=True, exist_ok=True)
-    target = directory / f"{signature(revision, PREVIEW_VERSION)}.{suffix}"
+    version = (PREVIEW_VERSION, COLOR_VERSION, "low-160x90-v2") if low and kind == "video" else PREVIEW_VERSION
+    target = directory / f"{signature(revision, version)}.{suffix}"
     if target.is_file():
         return target, "image/jpeg" if kind == "image" else "video/mp4"
     if not prepare:
@@ -66,9 +67,13 @@ def source_preview(store, item, proxy=False, prepare=True, checkpoint=lambda: No
                     color_filter, _ = video_normalization(video)
                     graph = ("scale=w='min(960,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:"
                              "force_divisible_by=2,setsar=1")
+                    if low:
+                        graph = ("scale=w='max(2,2*round(min(min(if(gte(dar,1),160,90),"
+                                 "if(gte(dar,1),90,160)*dar),iw*sar)/2))':"
+                                 "h='max(2,2*round(ow/dar/2))',setsar=1")
                     ffmpeg(["-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
                             "-vf", f"{color_filter},{graph},{FRAME_TAGS}",
-                            "-c:v", "libx264", *OUTPUT_TAGS, "-threads", "2", "-preset", "veryfast", "-crf", "23",
+                            "-c:v", "libx264", *OUTPUT_TAGS, "-threads", "2", "-preset", "ultrafast" if low else "veryfast", "-crf", "32" if low else "23",
                             "-c:a", "aac", "-movflags", "+faststart", str(temporary)], checkpoint)
                 checkpoint()
                 temporary.replace(target)

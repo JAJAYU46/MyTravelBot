@@ -1,18 +1,19 @@
 export type Page = "projects" | "library" | "film" | "book" | "export";
 export type Label = { label: string; score: number };
 export type Preferences = { pinned: string[]; excluded: string[] };
-export type Project = { id: string; name: string; updated: string; folders: string[]; settings: { preferences?: Preferences; suggestions?: Record<string, Media["suggestion"]>; scene_labels?: Record<string, Label[]>; export_settings?: { mode: string; destination: string }; soundtrack_draft?: Music } };
+export type Project = { id: string; name: string; updated: string; folders: string[]; settings: { preferences?: Preferences; suggestions?: Record<string, Media["suggestion"]>; scene_labels?: Record<string, Label[]>; export_settings?: { mode: string; destination: string }; soundtrack_draft?: Music; shot_plan?: ShotPlan } };
 export type Branch = { name: string; path: string; children: Branch[] };
 export type Stamp = { source: string; value: string; utc: string | null; confidence: string };
 export type Media = {
   id: string; path: string; kind: "image" | "video" | null; width: number; height: number;
-  duration_ms?: number; gps?: [number, number] | null; missing: boolean; error?: string; event: string; day: string | null;
+  duration_ms?: number; representative_ms?: number; gps?: [number, number] | null; missing: boolean; error?: string; event: string; day: string | null;
   capture: Stamp | null; timestamps: Record<string, Stamp | null>; manual?: string;
   suggestion?: { day: string; event: string; similarity: number };
   scene_labels?: Label[];
 };
 export type Ref = { media_id: string; path: string; kind: "image" | "video" };
 export type Music = { path: string; display_name?: string; length_ms: number; start_ms: number; end_ms: number; waveform: number[] };
+export type ShotPlan = { mode: "auto" | "exact" | "approximate"; target?: number };
 export type Style = "Cinematic" | "Dynamic" | "Diary";
 export type Clip = Ref & {
   id: string; duration_ms: number; timeline_ms: number; source_in_ms: number; source_out_ms: number;
@@ -20,16 +21,17 @@ export type Clip = Ref & {
 };
 export type Film = {
   schema_version: 1; kind: "travel"; project_id: string; folders: string[]; music: Music;
-  duration_ms: number; style: Style; clips: Clip[]; snap: boolean; seed: number; omitted_media_ids?: string[];
+  duration_ms: number; style: Style; shot_plan?: ShotPlan; clips: Clip[]; snap: boolean; seed: number; omitted_media_ids?: string[];
   audio_analysis: { beats: number[]; energy: number[]; tempo: number | null };
   render: { width: number; height: number; fps: number; ambient?: boolean };
 };
-export type Photo = Ref & { frame_ms: number; fit: "fit" | "crop"; crop_x: number; crop_y: number };
+export type Photo = Ref & { frame_ms: number; placement_id?: string; film_clip_id?: string;
+  source_in_ms?: number; source_out_ms?: number; rotation_degrees?: 0 | 90 | 180 | 270; fit: "fit" | "crop"; crop_x: number; crop_y: number };
 export type Template = "cover" | "chapter" | "single" | "pair" | "grid" | "closing";
 export type BookPage = { id: string; template: Template; title: string; caption: string; photos: Photo[]; background: string; color: string };
 export type BookSettings = {
   title: string; pages: number; density: number; size: "A4" | "A5"; font: "sans" | "serif"; orientation: "portrait" | "landscape";
-  theme: "Alpine" | "Sand" | "Midnight"; grouping: "date" | "folder" | "none"; captions: boolean; coordinates?: boolean;
+  theme: "Alpine" | "Sand" | "Midnight"; grouping: "date" | "folder" | "none"; captions: boolean; coordinates?: boolean; default_photo_fitting?: Photo["fit"]; lock_video_media?: boolean;
 };
 export type Book = {
   schema_version: 1; kind: "book"; project_id: string; folders: string[]; book_id: string; settings: BookSettings;
@@ -54,6 +56,8 @@ export const scope = (path: string, root: string) => {
 };
 export const endpoint = (id: string, path = "") => "/api/projects/" + id + path;
 export const thumbnail = (id: string, media: string, at = 0) => endpoint(id, "/thumbnail/" + media + "?t=" + at);
+export const bookStill = (id: string, media: string, at = 0, rotation = 0, large = false) =>
+  thumbnail(id, media, at) + "&exact=true&rotation=" + rotation + "&large=" + large;
 export function clock(value: number, precise = false) {
   const whole = Math.max(0, Math.floor(value / 1000));
   const base = Math.floor(whole / 60) + ":" + String(whole % 60).padStart(2, "0");
@@ -112,6 +116,14 @@ export const defaults = (title: string): BookSettings => ({
   title, pages: 8, density: 2, size: "A5", font: "sans", orientation: "landscape", theme: "Alpine",
   grouping: "date", captions: true,
 });
+export function representativeFrame(media: Media) {
+  if (media.kind !== "video") return 0;
+  const duration = media.duration_ms || 0;
+  return Math.round(Math.max(0, Math.min(Math.max(0, duration - 100),
+    media.representative_ms ?? duration / 2)));
+}
+
 export const newPhoto = (media: Media): Photo => ({
-  media_id: media.id, path: media.path, kind: media.kind!, frame_ms: 0, fit: "crop", crop_x: .5, crop_y: .5,
+  media_id: media.id, path: media.path, kind: media.kind!, placement_id: crypto.randomUUID(),
+  frame_ms: representativeFrame(media), fit: "crop", crop_x: .5, crop_y: .5,
 });

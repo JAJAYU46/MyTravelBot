@@ -34,7 +34,7 @@ def cached(store, item, module, version, compute, force=False):
     return result
 
 
-def open_frame(path, kind, time_ms=0, resolution=360, display_color=False):
+def open_frame(path, kind, time_ms=0, resolution=360, display_color=False, end_ms=None):
     if kind == "image":
         if display_color:
             return display_photo(Path(path))
@@ -50,21 +50,37 @@ def open_frame(path, kind, time_ms=0, resolution=360, display_color=False):
         else:
             scale = normalize + "," + scale + ":in_color_matrix=bt709:out_color_matrix=bt601:in_range=limited:out_range=full,format=yuvj420p"
     data = command([executable("ffmpeg"), "-v", "error", "-ss", f"{time_ms / 1000:.3f}", "-i", str(path),
+                    *(["-t", f"{(end_ms - time_ms) / 1000:.3f}"] if end_ms is not None else []),
                     "-frames:v", "1", "-vf", scale,
                     "-an", "-threads", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"], 30)
     with Image.open(io.BytesIO(data)) as image:
         return image.convert("RGB")
 
 
-def thumbnail(store, item, time_ms=0):
-    key = signature(item, ("thumbnail-v3-color", time_ms))
+PICTURE_ROTATIONS = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180, 270: Image.Transpose.ROTATE_90}
+
+
+def rotate_picture(image, degrees):
+    return image.transpose(PICTURE_ROTATIONS[degrees]) if degrees else image
+
+
+def thumbnail(store, item, time_ms=0, *, rotation=0, large=False):
+    variant = ("thumbnail-v3-color", time_ms) if not rotation and not large else (
+        "thumbnail-v4-book", time_ms, rotation, large)
+    key = signature(item, variant)
     target = store.cache / "thumbnails" / f"{key}.jpg"
     if not target.is_file():
-        with THUMBNAIL_SLOTS:
-            if target.is_file():
-                return target
-            image = open_frame(item["path"], item["kind"], time_ms, display_color=True)
-        image.thumbnail((420, 300))
+        if rotation:
+            # The unrotated thumbnail already represents this exact frame.
+            with Image.open(thumbnail(store, item, time_ms, large=large)) as original:
+                image = rotate_picture(original, rotation)
+        else:
+            with THUMBNAIL_SLOTS:
+                if target.is_file():
+                    return target
+                image = open_frame(item["path"], item["kind"], time_ms,
+                                   resolution=1000 if large else 360, display_color=True)
+        image.thumbnail((1000, 760) if large else (420, 300))
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(f"{key}-{uuid4().hex}.tmp")
         try:

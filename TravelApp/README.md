@@ -50,6 +50,13 @@ See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for the baseline compar
 
 Final MP4 export still renders from the original sources at the project’s export settings. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for the measured preview build times.
 
+## V7 film and photobook controls
+
+- **Shot count.** Auto uses the legacy planner. Exact uses your requested count when the trim, eligible sources, and locked shots permit it. Approximate considers nearby counts within 12% of the preset, with beat proximity and style-specific useful pacing. When the trim or source pool limits the choice, it uses the closest feasible part of that range or the feasible boundary. Both targeted modes keep chronology and report or constrain source scarcity.
+- **Preview quality.** In Media Library, use **Low Quality** beside the gallery filters to set the default for new videos and switch the current video. TravelApp remembers this choice across launches. **Low Resolution Mode** on the player overrides the current video only. For an entire edit, **Low Quality** starts checked beside **Build playback preview**. Uncheck it to build a normal-quality preview. Both options target approximately 160×90 for 16:9, and the two timeline qualities have separate shot caches. Source proxies still prepare the full video on a cold cache so any position can be sought.
+- **Book settings.** **Default Photo Fitting** applies when generating new placements. Individual placements can override it. **Lock Video Media** includes a still from each usable video clip in the current saved timeline, including separate ranges from the same file. Ordinary photos fill remaining space, and extra pages are added when needed. Changing either setting leaves existing placements as they are until you choose to regenerate.
+- **Book editing.** Rotate an individual placement or open **Replace** to browse photo thumbnails and video stills. The video still timestamp is editable before confirmation. Replacement preserves placement fitting and rotation. PPTX and PDF use the chosen frame at the existing A4 or A5 page size.
+
 ## Photobook
 
 Open **Photobook**, set the book title, approximate page count, density, chapter grouping, theme, and A4 or A5 page format, then choose **Generate photobook**. The book uses its own sampling policy and works without music. When photographs are scarce, it can use a frame from a travel video. It uses capture dates, source folder labels, and optional GPS where available.

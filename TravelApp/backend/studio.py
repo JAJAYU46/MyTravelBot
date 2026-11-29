@@ -4,10 +4,10 @@ from pathlib import Path
 from threading import RLock
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from .book import export_book, generate_book, validate_book
+from .book import export_book, generate_book, select_locked_still, validate_book
 from .core import atomic_json, canon, inside
-from .film import build_playback_preview, generate_film, render_film, validate_film
-from .media import media_rows, scan
+from .film import build_playback_preview, generate_film, render_film, shot_plan, validate_film
+from .media import inspect, media_rows, scan, timestamp
 from .sampling import analyze_library
 from .previews import indexed_source, source_preview
 from .smart import enhance
@@ -52,7 +52,8 @@ class Studio:
             if external and external.exists():
                 raise ValueError("A file already exists at this destination. Use a new name for Save As.")
             if edit["kind"] == "travel":
-                self.store.project(project, settings={"music_path": edit["music"]["path"]})
+                self.store.project(project, settings={"music_path": edit["music"]["path"],
+                                                      **({"shot_plan": edit["shot_plan"]} if "shot_plan" in edit else {})})
             atomic_json(internal, edit)
             if external:
                 atomic_json(external, edit, exclusive=True)
@@ -122,13 +123,54 @@ class Studio:
     def available(self, project):
         return [row for row in media_rows(self.store, project) if row["kind"] and not row["missing"]]
 
-    def analyzed(self, project, options, report):
-        items, errors = analyze_library(self.store, self.available(project), options.get("force", False), report)
+    def analyzed(self, project, options, report, available=None):
+        if available is None:
+            available = self.available(project)
+        items, errors = analyze_library(self.store, available, options.get("force", False), report)
         warnings = [f"{Path(error['path']).name} · {error['error']}" for error in errors]
         if options.get("mode") == "smart":
             items, smart_warnings = enhance(self.store, items, options.get("force", False), report)
             warnings += smart_warnings
         return items, warnings
+
+    def locked_video_frames(self, project, available, report):
+        edit = self.load(project["id"], "travel")
+        if edit is None:
+            raise ValueError("No Film Timeline is available. Generate or load a film timeline first to lock video clips into the photobook.")
+        indexed = {canon(item["path"]): item for item in available}
+        clips = [clip for clip in edit["clips"] if clip["kind"] == "video"]
+        required, warnings = [], []
+        for index, clip in enumerate(clips):
+            source = Path(clip["path"])
+            report(index, len(clips), f"Choosing a still for film clip {index + 1} of {len(clips)}")
+            try:
+                # The saved timeline authorizes its own source references, including clips
+                # retained after a folder was removed from the library selection.
+                if not source.is_file():
+                    raise ValueError("Relink this missing film source.")
+                stat = source.stat()
+                item = indexed.get(canon(source))
+                if item is None or (item["size"], item["mtime"]) != (stat.st_size, stat.st_mtime_ns):
+                    item = {**(item or {}), **inspect(source, stat), "id": clip["media_id"], "path": str(source),
+                            "event": source.parent.name, "size": stat.st_size, "mtime": stat.st_mtime_ns}
+                    if item.get("manual"):
+                        item["capture"] = timestamp(item["manual"], "manual", "verified")
+                    capture = item.get("capture")
+                    item["day"] = capture["value"][:10] if capture else None
+                    indexed[canon(source)] = item
+                if item["kind"] != "video":
+                    raise ValueError("This source no longer contains a video.")
+                start, end = clip["source_in_ms"], min(clip["source_out_ms"], item["duration_ms"])
+                if start >= end:
+                    raise ValueError("The selected source window is outside the video.")
+                frame = select_locked_still(self.store, item, start, end, lambda: report(index, len(clips), None))
+                required.append({**item, "id": clip["media_id"], "analysis": {"frame_ms": frame, "quality": 0},
+                                 "film_clip_id": clip["id"], "source_in_ms": start, "source_out_ms": end})
+            except (ValueError, OSError) as error:
+                warnings.append(f"Film clip {index + 1} · {source.name} · {error}")
+        if clips and not required:
+            raise ValueError("No film video clips could supply stills. " + warnings[0])
+        return required, warnings
 
     def necessary(self, project, kind):
         edit = self.load(project, kind)
@@ -141,16 +183,23 @@ class Studio:
         state = store.project(project)
         if action == "source-preview":
             media, proxy = options["media"], options.get("proxy", False)
+            low = bool(options.get("low", False))
             item = indexed_source(store, project, media)
             if item is None:
                 raise ValueError("The selected source is outside the project or unavailable.")
             report(0, 1, f"Preparing source preview for {Path(item['path']).name}")
-            source_preview(store, item, proxy, checkpoint=lambda: report(0, 1, None))
-            return {"preview": f"/api/projects/{project}/source-preview/{media}?proxy={str(proxy).lower()}"}
+            source_preview(store, item, proxy, checkpoint=lambda: report(0, 1, None), low=low)
+            return {"preview": f"/api/projects/{project}/source-preview/{media}?proxy={str(proxy).lower()}&low={str(low).lower()}"}
         if action == "scan":
             return scan(store, project, report)
         if action in ("analyze", "film", "book"):
-            items, warnings = self.analyzed(project, options, report)
+            required, still_warnings = [], []
+            available = self.available(project)
+            if action == "book" and options["settings"].get("lock_video_media"):
+                required, still_warnings = self.locked_video_frames(state, available, report)
+                available = [item for item in available if item["kind"] == "image"]
+            items, warnings = self.analyzed(project, options, report, available)
+            warnings += still_warnings
             result = {"warnings": warnings, "analyzed": len(items),
                       "suggestions": {item["id"]: item["suggestion"] for item in items if "suggestion" in item}}
             if options.get("mode") == "smart":
@@ -158,19 +207,25 @@ class Studio:
                                           if item.get("smart", {}).get("labels")}
                 store.project(project, settings={"suggestions": result["suggestions"], "scene_labels": result["scene_labels"]})
             if action == "film":
-                previous = self.load(project, "travel") if options.get("resample") else None
-                seed = (previous.get("seed", 0) + 1) if previous else 0
+                plan = shot_plan(options.get("shot_plan", state["settings"].get("shot_plan")))
+                previous = self.load(project, "travel") if options.get("resample") or plan["mode"] != "auto" else None
+                seed = (previous.get("seed", 0) + 1) if previous and options.get("resample") else 0
                 generated = generate_film(state, items, options["music"], options["style"], seed, previous,
-                                          options.get("ambient", False))
+                                          options.get("ambient", False), plan)
                 if previous:
                     generated["render"] = {**previous["render"], "ambient": options.get("ambient", False)}
                     generated["snap"] = previous.get("snap", True)
                 result["edit"] = self.save(project, generated)
             if action == "book":
-                result["edit"] = self.save(project, generate_book(state, items, options["settings"]))
+                settings = options["settings"]
+                edit = generate_book(state, items, settings, required)
+                if len(required) > (settings["pages"] - 2) * settings["density"]:
+                    result["warnings"].append(f"Expanded the layout to include all {len(required)} available film stills.")
+                result["edit"] = self.save(project, edit)
             return result
         if action == "preview":
-            return build_playback_preview(self.necessary(project, "travel"), store.cache, report)
+            return build_playback_preview(self.necessary(project, "travel"), store.cache, report,
+                                          low=options.get("low_quality") is True)
         if action != "export":
             raise ValueError("Unknown processing action.")
         mode = options.get("mode", "combined")

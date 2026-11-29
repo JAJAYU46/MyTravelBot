@@ -2,6 +2,58 @@
 
 The upgrade uses the existing media index, project JSON, film editor, and FFmpeg renderer.
 
+## V7.9 Media Library preview default
+
+The **Low Quality** checkbox beside the Media Library filters sets the default for video previews. It starts off in a fresh workspace. A player-level override applies to the selected video. Switching items returns to the library default. Changing the library checkbox clears the override and uses the current playback timestamp when the replacement video is ready.
+
+TravelApp stores the setting in `data/library-preview-quality.json`, so it survives changes to the local server port between launches. The checkbox uses the existing V7.2 proxies and their cache. The preference is app-level and separate from project files and Film Editor controls.
+
+Verification passed the frontend build, all three source-preview unit tests, and the Chromium scenario with `TRAVELAPP_VERIFY_V79=1`. The browser test checked playback position, per-item overrides, filter and sort preservation, cache reuse, navigation, reload, and the absence of scan or analysis requests. A separate TravelApp process read the saved setting from disk.
+
+## V7 implementation
+
+| Version | Existing code extended | Verification |
+| --- | --- | --- |
+| V7.1 | Film settings, beat planner, Studio save, version 1 travel JSON | Exact 20, 65, and 200, approximate presets, legacy Auto, feasibility messages, locked clip preservation and chronology |
+| V7.2 | Source playback component, scoped API and FFmpeg proxy jobs | Separate normal/low caches, 160×90 fixture, duration, and full-source seeking |
+| V7.3 | Build Playback Preview controls and renderer | Actual 160×90 timeline output with source trims, rotation, framing, and audio |
+| V7.4 | Existing V6.7 shot cache | Full-preview hits and single-shot invalidation in both profiles, shared compatible PCM ambience |
+| V7.5 | Book settings, generation defaults and crop geometry | Legacy Fill, Fit on new placements, manual overrides |
+| V7.6 | Placement data, thumbnails, PPTX and PDF image preparation | EXIF before manual rotation, repeated placements stay independent, original A4/A5 dimensions |
+| V7.7 | Shared replacement dialog, cached frame thumbnails and book placement editing | Photo and video candidates, displayed timestamp, cancel, and saved replacements |
+| V7.8 | Saved film references, targeted still selection, existing book layout and exports | Independent edited ranges from one video, extra pages, ordinary photo fill, persistence, and editable PPTX objects |
+
+V7 touches `backend/film.py`, `backend/previews.py`, `backend/api.py`, `backend/studio.py`, `backend/book.py`, and `backend/sampling.py`. The corresponding controls extend `frontend/src/film.tsx`, `media-preview.tsx`, `source-window.tsx`, `replace-media.tsx`, `book.tsx`, `main.tsx`, and `model.ts`. The existing cache module and renderer remain in place. New verification modules are `tests/test_shot_targets.py`, `tests/test_v7_book.py`, and `tests/benchmark_source_proxy.py`. Existing browser and preview tests and the timeline benchmark were extended.
+
+There is no database migration. Both portable formats retain schema version 1. Optional fields are `shot_plan` in travel JSON, book generation defaults under `settings`, and placement identity, rotation, and film clip provenance under `photos`. Legacy files default to Auto, Fill Frame, 0° additional rotation, and unlocked book generation. Loading a document does not regenerate it.
+
+Locked still selection makes up to four bounded seeks within each current clip window. It prefers brighter, sharper frames and caches the selected timestamp and thumbnail. Formats or ranges that cannot produce a decodable still are reported. Valid saved film references are used even if their library folder is deselected. Unknown capture dates keep their existing unknown status. Timeline output and final MP4 share the existing V6.6 color conversion.
+
+### V7 benchmark measurements
+
+The source benchmark used the 85.395-second HLG/HEVC `IMG_9124.MOV`. Its display orientation is portrait. The generated MP4s both retained the full source duration, with container rounding.
+
+| Source proxy | Resolution | Cold | Warm |
+| --- | ---: | ---: | ---: |
+| Normal | 406×720 | 164.873 s | 0.061 s |
+| Low Resolution | 90×160 | 132.239 s | 0.039 s |
+
+| 21-shot timeline preview | Cold | Warm | Rotate one shot |
+| --- | ---: | ---: | ---: |
+| Normal (640×360) | 56.445 s | 0.155 s | 2.794 s |
+| Low Quality (160×90) | 51.840 s | 0.249 s | 4.456 s |
+
+Each cold build rendered 21 shots, each warm build reused the finished preview, and each rotated edit reused 20 shots and rendered one. These are local wall-clock times from separate runs on a shared workstation. A smaller source proxy still decodes the whole source and performs HDR conversion, so cold builds can remain slow.
+
+Run the source benchmark with `python -m tests.benchmark_source_proxy TravelMedia/Memory20251118/IMG_9124.MOV`. For the timeline benchmark below, add `--low-quality` to select the V7 profile.
+
+### V7 verification and launch
+
+- `python -m unittest discover -s tests -v` passed 27 tests. Focused reruns exercised the final shot-count and book relink changes. The suite includes the existing mixed HDR/SDR renderer and independent 1080p export tests.
+- `npm --prefix frontend run build` passed. The extended Chromium scenario passed with `TRAVELAPP_VERIFY_V7=1` using the existing Playwright test and a disposable V5-shaped project. It exercised exact shot count, source quality and seek restoration, film replacement and slip, both timeline qualities, book defaults, mandatory still inclusion, placement rotation, still-frame replacement, reopen, and MP4/PPTX/PDF export.
+- The book tests inspected editable picture objects and selected still colors in PPTX and checked A5 dimensions and page counts in PDF. The PDF cover and a rotated video-still page were rendered with Poppler and visually checked. The relink test preserved both source identity and the selected frame time. Exact test fixtures may contain fewer distinct shots than a requested large number. The planner reports a feasible count instead of repeating them automatically.
+- Launch with `python run.py`, or use `python run.py --browser`. The browser scenario runs with `python -m tests.v6_ui_server` in one terminal and `node tests/v6-ui.cjs` in another. Set `TRAVELAPP_VERIFY_V7=1` and use the README's Playwright and Chromium environment options.
+
 ## V6.7 incremental playback preview
 
 Playback previews keep 640px H.264 shot files and optional Diary ambience WAV files in `cache/preview-shots/`. The existing complete preview remains in `cache/previews/`. Keys include source path and file identity, size and timestamps, source range, exact output frame allocation, title, framing, rotation, effective fade, preview dimensions and FPS, and rendering and color versions. The active project, clip ID, and UI-only edit state are independent of shot identity. A renderer change that affects preview output requires a preview or color version bump.

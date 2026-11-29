@@ -90,6 +90,17 @@
         },
         "coordinates": {
           "type": "boolean"
+        },
+        "default_photo_fitting": {
+          "enum": [
+            "fit",
+            "crop"
+          ],
+          "default": "crop"
+        },
+        "lock_video_media": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -169,6 +180,29 @@
                     "fit",
                     "crop"
                   ]
+                },
+                "rotation_degrees": {
+                  "enum": [
+                    0,
+                    90,
+                    180,
+                    270
+                  ],
+                  "default": 0
+                },
+                "placement_id": {
+                  "type": "string"
+                },
+                "film_clip_id": {
+                  "type": "string"
+                },
+                "source_in_ms": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "source_out_ms": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               },
               "required": [

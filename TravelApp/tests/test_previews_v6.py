@@ -60,4 +60,11 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(proxy.is_relative_to(self.store.cache))
         self.assertEqual(probe(proxy)["streams"][0]["codec_name"], "h264")
         self.assertEqual(source_preview(self.store, item)[0], proxy)
+        low, _ = source_preview(self.store, item, low=True)
+        self.assertNotEqual(low, proxy)
+        metadata = probe(low)
+        track = metadata["streams"][0]
+        self.assertEqual((track["width"], track["height"]), (160, 90))
+        self.assertAlmostEqual(float(metadata["format"]["duration"]), 1, delta=.07)
+        self.assertEqual(source_preview(self.store, item, low=True)[0], low)
         self.assertEqual(video.read_bytes(), before)

@@ -113,7 +113,44 @@ def positions(clips):
     return cursor
 
 
-def generate_film(project, items, music, style, seed=0, previous=None, ambient=False):
+SHOT_TARGETS = (20, 50, 100, 150, 200)
+
+
+def shot_plan(value=None):
+    if value is None:
+        return {"mode": "auto"}
+    if not isinstance(value, dict) or value.get("mode") not in ("auto", "exact", "approximate"):
+        raise ValueError("Choose Auto, Exact, or Approximate shot count.")
+    mode = value["mode"]
+    if mode == "auto":
+        return {"mode": mode}
+    count = value.get("target")
+    if type(count) is not int or count < 1 or (mode == "approximate" and count not in SHOT_TARGETS):
+        raise ValueError("Enter a positive whole shot count or choose an approximate preset.")
+    return {"mode": mode, "target": count}
+
+
+def approximate_count(target, minimum, maximum, duration, style, beats, locked, free_duration):
+    from bisect import bisect_left
+
+    practical = {"Cinematic": 850, "Dynamic": 430, "Diary": 950}[style]
+    ceiling = max(minimum, min(maximum, locked + free_duration // practical))
+    low = max(minimum, min(ceiling, math.ceil(target * .88)))
+    high = max(low, min(ceiling, math.floor(target * 1.12)))
+    def score(count):
+        spacing = duration / count
+        if not beats or count == 1:
+            return abs(count - target) / target
+        distance = 0
+        for index in range(1, count):
+            cut = spacing * index
+            at = bisect_left(beats, cut)
+            distance += min(abs(cut - beat) for beat in beats[max(0, at - 1):at + 1])
+        return abs(count - target) / target + .35 * distance / ((count - 1) * spacing)
+    return min(range(low, high + 1), key=score)
+
+
+def generate_film(project, items, music, style, seed=0, previous=None, ambient=False, plan=None):
     start, end = trim_range(music)
     duration = end - start
     strategy = STYLES[style]
@@ -125,8 +162,29 @@ def generate_film(project, items, music, style, seed=0, previous=None, ambient=F
     omitted = (previous or {}).get("omitted_media_ids", [])
     excluded = set(preferences.get("excluded", [])) | set(omitted) | {clip["media_id"] for clip in manual}
     preferences = {**preferences, "excluded": list(excluded)}
+    plan = shot_plan(plan)
     count = max(1, round(duration / strategy["shot"]))
-    sampled = select(items, max(1, count - len(manual)), "film", preferences, seed)
+    fixed_duration = sum(clip["duration_ms"] for clip in manual)
+    minimum_frame = math.ceil(1000 / (previous or {}).get("render", {}).get("fps", 30))
+    if plan["mode"] != "auto":
+        eligible = [item for item in items if item["id"] not in excluded]
+        available = sum(max(1, len(item["analysis"].get("highlights", []))) for item in eligible)
+        minimum = len(manual) + max(int(duration > fixed_duration),
+                                    sum(item["id"] in preferences.get("pinned", []) for item in eligible))
+        maximum = len(manual) + min(available, max(0, duration - fixed_duration) // minimum_frame)
+        requested = plan["target"]
+        if minimum > maximum or not maximum:
+            raise ValueError("The current trim and eligible media cannot fit the locked or pinned shots. Adjust the trim or unlock shots.")
+        if plan["mode"] == "exact":
+            if not minimum <= requested <= maximum:
+                alternative = min(maximum, max(minimum, requested))
+                raise ValueError(f"Exact {requested} shots cannot fit the trim, eligible sources, and locked shots. Try {alternative} shots.")
+            count = requested
+        else:
+            count = approximate_count(requested, minimum, maximum, duration, style, features["beats"],
+                                      len(manual), duration - fixed_duration)
+    sampled = select(items, max(1, count - len(manual)), "film", preferences, seed) if (
+        plan["mode"] == "auto" or count > len(manual)) else []
     order = {item["id"]: position for position, item in enumerate(items)}
     extras = []
     target = max(0, count - len(manual) - len(sampled))
@@ -148,7 +206,10 @@ def generate_film(project, items, music, style, seed=0, previous=None, ambient=F
     locked = iter(manual)
     entries = [(dict(next(locked)), None) if existing else (None, item) for existing, item in entries]
     fixed = sum(clip["duration_ms"] for clip in manual)
-    minimum = min(400, max(100, duration // max(1, len(entries))))
+    minimum = (min(400, max(100, duration // max(1, len(entries))))
+               if plan["mode"] == "auto" else minimum_frame)
+    if plan["mode"] != "auto" and len(entries) != count:
+        raise ValueError(f"Only {len(entries)} distinct shots are available. Try that count or add media.")
     while len(entries) > 1 and (len(entries) - len(manual)) * minimum + fixed > duration:
         index = next((index for index in reversed(range(len(entries))) if entries[index][1] is not None
                       and entries[index][1]["id"] not in preferences.get("pinned", [])), None)
@@ -191,7 +252,7 @@ def generate_film(project, items, music, style, seed=0, previous=None, ambient=F
     positions(clips)
     return {"schema_version": 1, "kind": "travel", "project_id": project["id"],
             "folders": project["folders"], "music": music, "duration_ms": duration,
-            "style": style, "audio_analysis": features, "clips": clips, "snap": True, "omitted_media_ids": omitted,
+            "style": style, "shot_plan": plan, "audio_analysis": features, "clips": clips, "snap": True, "omitted_media_ids": omitted,
             "render": {"width": 1920, "height": 1080, "fps": 30, "ambient": ambient}, "seed": seed}
 
 
@@ -201,6 +262,8 @@ def validate_film(film):
     start, end = trim_range(film["music"])
     if not isinstance(film["music"].get("path"), str) or not film["music"]["path"]:
         raise ValueError("The film requires a music file path.")
+    if "shot_plan" in film:
+        shot_plan(film["shot_plan"])
     if film.get("style") not in STYLES:
         raise ValueError("Choose a valid editing style.")
     if not isinstance(film.get("clips"), list) or not film["clips"]:
@@ -276,7 +339,8 @@ def framing(width, height, fit):
         return f"{scale}increase,crop={width}:{height},setsar=1"
     if fit == "fit":
         return f"{scale}decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=0x162336,setsar=1"
-    return (f"split[bg0][fg0];[bg0]{scale}increase,crop={width}:{height},boxblur=24:2,setsar=1[bg];"
+    radius = max(0, min(24, min(width, height) // 4 - 1))
+    return (f"split[bg0][fg0];[bg0]{scale}increase,crop={width}:{height},boxblur={radius}:2,setsar=1[bg];"
             f"[fg0]{scale}decrease,setsar=1[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
 
 
@@ -312,9 +376,12 @@ def caption_image(target, text, width, height):
 PREVIEW_RENDER_VERSION = 1
 
 
-def render_dimensions(settings, preview):
+def render_dimensions(settings, preview, low=False):
     width, height = settings["width"], settings["height"]
     if preview:
+        if low:
+            scale = min(160 / max(width, height), 1)
+            return max(2, round(width * scale / 2) * 2), max(2, round(height * scale / 2) * 2)
         return 640, max(64, round(640 * height / width / 2) * 2)
     return width, height
 
@@ -337,10 +404,10 @@ def cache_key(values):
     return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
 
 
-def preview_plan(film):
+def preview_plan(film, low=False):
     validate_film(film)
     settings = film["render"]
-    width, height = render_dimensions(settings, True)
+    width, height = render_dimensions(settings, True, low)
     fps = settings["fps"]
     clips = film["clips"]
     assets = dict.fromkeys([film["music"]["path"], *(clip["path"] for clip in clips)])
@@ -350,6 +417,8 @@ def preview_plan(film):
     tools = (fingerprint(shutil.which(binary) or binary),
              fingerprint(shutil.which(ffprobe) or ffprobe) if ffprobe else packages.version("av"))
     pipeline = (PREVIEW_RENDER_VERSION, COLOR_VERSION, width, height, fps, tools)
+    if low:
+        pipeline += ("low-crf32-v2",)
     font_path = getattr(font(max(11, round(height / 25))), "path", None) if any(clip.get("title") for clip in clips) else None
     font_version = (Image.__version__, fingerprint(font_path) if font_path and Path(font_path).is_file() else None)
     shots = []
@@ -371,11 +440,11 @@ def preview_plan(film):
     return key, shots, stamps
 
 
-def build_playback_preview(film, root, report):
+def build_playback_preview(film, root, report, low=False):
     checkpoint = lambda: report(0, 1, None)
     cache = PreviewCache(root)
     with preview_lock(root, checkpoint):
-        key, shots, stamps = preview_plan(film)
+        key, shots, stamps = preview_plan(film, low)
         target = cache.previews / f"{key}.mp4"
         try:
             if cache.valid(target, checkpoint):
@@ -385,13 +454,13 @@ def build_playback_preview(film, root, report):
                 with tempfile.TemporaryDirectory(dir=root) as temporary:
                     scratch = Path(temporary) / "preview.mp4"
                     render_film(film, scratch, root, report, preview=True, cache=cache, shot_keys=shots,
-                                source_stamps=stamps)
+                                source_stamps=stamps, low=low)
                     if any(fingerprint(path) != stamp for path, stamp in stamps.items()):
                         raise ValueError("A source changed during rendering. Build the preview again.")
                     fps = film["render"]["fps"]
                     start, end = trim_range(film["music"])
                     duration = (end - start) / 1000
-                    validate_preview_video(scratch, *render_dimensions(film["render"], True),
+                    validate_preview_video(scratch, *render_dimensions(film["render"], True, low),
                                            round((end - start) * fps / 1000), duration=duration, fps=fps)
                     cache.publish(scratch, target, checkpoint)
         finally:
@@ -431,12 +500,12 @@ def write_concat(path, names, durations=None):
     path.write_text(body, encoding="ascii")
 
 
-def render_film(film, target, work_root, report=lambda *args: None, preview=False, *, cache=None, shot_keys=None, source_stamps=None):
+def render_film(film, target, work_root, report=lambda *args: None, preview=False, *, cache=None, shot_keys=None, source_stamps=None, low=False):
     if cache is not None and not preview:
         raise ValueError("The shot cache is for playback previews only.")
     validate_film(film)
     settings = film["render"]
-    width, height = render_dimensions(settings, preview)
+    width, height = render_dimensions(settings, preview, low)
     fps = settings["fps"]
     start, end = trim_range(film["music"])
     if end > audio_info(film["music"]["path"])["length_ms"] + 10:
@@ -446,7 +515,7 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
         folder = Path(temp)
         chunks, ambient_chunks, frame_durations = [], [], []
         prefix = ["-c:v", "libx264", "-pix_fmt", "yuv420p", *OUTPUT_TAGS, "-threads", "2",
-                  "-preset", "ultrafast" if preview else "veryfast", "-crf", "24" if preview else "19"]
+                  "-preset", "ultrafast" if preview else "veryfast", "-crf", ("32" if low else "24") if preview else "19"]
         clips = film["clips"]
         source_metadata = {}
         photo_filter = None

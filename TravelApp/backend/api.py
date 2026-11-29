@@ -10,11 +10,11 @@ from uuid import uuid4
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .core import ROOT, Store, executable, inside
+from .core import ROOT, Store, atomic_json, executable, inside
 from .film import audio_info, music_features
 from .jobs import Jobs
-from .media import branches, correction, media_rows
-from .sampling import thumbnail
+from .media import branches, correction, media_rows, signature
+from .sampling import ANALYSIS_VERSION, thumbnail
 from .previews import PreviewPending, indexed_source, source_preview
 from .studio import Studio
 
@@ -51,9 +51,23 @@ def create_app(store=None):
     if dist.is_dir():
         app.mount("/assets", StaticFiles(directory=dist), name="assets")
 
+    library_quality = store.data / "library-preview-quality.json"
+
+    @app.put("/api/preferences/library-low-quality")
+    def set_library_quality(body: dict):
+        low = body.get("low")
+        if type(low) is not bool:
+            raise ValueError("Low Quality must be on or off.")
+        atomic_json(library_quality, low)
+        return {"low": low}
+
     @app.get("/api/status")
     def status():
-        return {"source": str(store.source), "output": str(store.output),
+        try:
+            low = json.loads(library_quality.read_text(encoding="utf-8")) is True
+        except (OSError, ValueError):
+            low = False
+        return {"source": str(store.source), "output": str(store.output), "library_low_quality": low,
                 "tools": {name: bool(executable(name, required=False)) for name in ("ffmpeg", "ffprobe", "exiftool")}}
 
     @app.get("/api/projects")
@@ -102,7 +116,15 @@ def create_app(store=None):
 
     @app.get("/api/projects/{project}/media")
     def get_media(project: str):
-        return media_rows(store, project)
+        rows = media_rows(store, project)
+        with store.db() as db:
+            fast = {row["media"]: row for row in db.execute("""SELECT analysis.* FROM analysis JOIN project_media
+                ON analysis.media=project_media.media WHERE project=? AND module='fast'""", (project,))}
+        for item in rows:
+            record = fast.get(item["id"])
+            if item.get("kind") == "video" and record and record["signature"] == signature(item, ANALYSIS_VERSION):
+                item["representative_ms"] = json.loads(record["result"]).get("frame_ms")
+        return rows
 
     @app.get("/api/projects/{project}/missing")
     def missing(project: str):
@@ -114,7 +136,9 @@ def create_app(store=None):
         return {"updated": True}
 
     @app.get("/api/projects/{project}/thumbnail/{media}")
-    def get_thumbnail(project: str, media: str, t: int = 0):
+    def get_thumbnail(project: str, media: str, t: int = 0, rotation: int = 0, large: bool = False, exact: bool = False):
+        if rotation not in (0, 90, 180, 270):
+            raise ValueError("Choose a multiple of 90 degrees.")
         state = store.project(project)
         with store.db() as db:
             record = db.execute("""SELECT media.* FROM media JOIN project_media ON project_media.media=media.id
@@ -127,27 +151,31 @@ def create_app(store=None):
         if not row:
             return JSONResponse({"detail": "Source media is missing. Scan or relink the folder."}, status_code=404)
         t = max(0, t)
-        if "duration_ms" in row:
+        stat = Path(row["path"]).stat()
+        row.update(size=stat.st_size, mtime=stat.st_mtime_ns)
+        if exact and "duration_ms" in row and t >= row["duration_ms"]:
+            raise ValueError("This frame is outside the current source video.")
+        if not exact and "duration_ms" in row:
             t = min(t, max(0, row["duration_ms"] - 100))
-        return FileResponse(thumbnail(store, row, t), media_type="image/jpeg")
+        return FileResponse(thumbnail(store, row, t, rotation=rotation, large=large), media_type="image/jpeg")
 
     @app.post("/api/projects/{project}/source-preview/{media}")
-    def prepare_source_preview(project: str, media: str, proxy: bool = False):
+    def prepare_source_preview(project: str, media: str, proxy: bool = False, low: bool = False):
         item = indexed_source(store, project, media)
         if item is None:
             return JSONResponse({"detail": "This source is outside the active project or unavailable."}, status_code=404)
         try:
-            source_preview(store, item, proxy, prepare=item["kind"] == "image")
+            source_preview(store, item, proxy, prepare=item["kind"] == "image", low=low)
         except PreviewPending:
-            return {"job": jobs.start(project, "source-preview", {"media": media, "proxy": proxy})["id"]}
-        return {"url": f"/api/projects/{project}/source-preview/{media}?proxy={str(proxy).lower()}"}
+            return {"job": jobs.start(project, "source-preview", {"media": media, "proxy": proxy, "low": low})["id"]}
+        return {"url": f"/api/projects/{project}/source-preview/{media}?proxy={str(proxy).lower()}&low={str(low).lower()}"}
 
     @app.get("/api/projects/{project}/source-preview/{media}")
-    def serve_source_preview(project: str, media: str, proxy: bool = False):
+    def serve_source_preview(project: str, media: str, proxy: bool = False, low: bool = False):
         item = indexed_source(store, project, media)
         if item is None:
             return JSONResponse({"detail": "This source is outside the active project or unavailable."}, status_code=404)
-        path, mime = source_preview(store, item, proxy, prepare=False)
+        path, mime = source_preview(store, item, proxy, prepare=False, low=low)
         return FileResponse(path, media_type=mime)
 
     def soundtrack(project, path, display_name=None):

@@ -6,6 +6,7 @@ import type { Branch, Media, Pick, Project, Run } from "./model";
 
 type Props = {
   project: Project; tree: Branch | null; rows: Media[]; busy: boolean; pick: Pick; run: Run;
+  lowQuality?: boolean; onLowQuality(low: boolean): void;
   patch(body: object): Promise<void>; correct(id: string, value: string | null): Promise<void>;
   action(operation: () => Promise<void>): Promise<void>;
 };
@@ -40,13 +41,14 @@ function MediaCard({ row, project, active, choose }: { row: Media; project: stri
   </button>;
 }
 
-export function Library({ project, tree, rows, busy, pick, run, patch, correct, action }: Props) {
+export function Library({ project, tree, rows, busy, pick, run, patch, correct, action, lowQuality, onLowQuality }: Props) {
   const [external, setExternal] = useState<Branch[]>([]);
   const [filter, setFilter] = useState("all");
   const [groupBy, setGroupBy] = useState("date");
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState("fast");
   const [focused, setFocused] = useState<string | null>(null);
+  const [qualityOverride, setQualityOverride] = useState<{media: string; low: boolean} | null>(null);
   const [expanded, setExpanded] = useState(true);
   const [sort, setSort] = useState("capture");
   const [time, setTime] = useState("");
@@ -99,7 +101,9 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
   const focus = visible[position];
   useEffect(() => { if (focused && position < 0) setFocused(null); }, [focused, position]);
   const choose = (row: Media, scroll = false) => {
-    setFocused(row.id); setTime(row.manual || row.capture?.value || ""); setExpanded(true);
+    setFocused(row.id);
+    if (row.id !== focused) setQualityOverride(null);
+    setTime(row.manual || row.capture?.value || ""); setExpanded(true);
     if (scroll) requestAnimationFrame(() => document.querySelector(
       '[data-media-id="' + CSS.escape(row.id) + '"]')?.scrollIntoView({ block: "nearest" }));
   };
@@ -148,6 +152,11 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
             <option value="date">By date</option><option value="hour">By hour</option><option value="folder">By event folder</option>
             <option value="location">By GPS area</option></select>
         </div>
+        <label className="check"><input type="checkbox" checked={lowQuality ?? false} disabled={lowQuality === undefined}
+          onChange={event => {
+            setQualityOverride(null);
+            onLowQuality(event.target.checked);
+          }}/>Low Quality</label>
         {focus && <div className="selection-editor">
           <div className="section-header"><div className="grow"><h3>{filename(focus.path)}</h3><small>
             {focus.capture ? focus.capture.confidence + " confidence · " + focus.capture.source.replaceAll("_", " ") : "Unknown capture time"}
@@ -167,7 +176,11 @@ export function Library({ project, tree, rows, busy, pick, run, patch, correct, 
               <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{stamp.value}</dd></div>)}</dl></details>}
           <details className="media-preview-details" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
             <summary>Media Preview</summary>
-            {expanded && <MediaPreview key={focus.id} project={project.id} row={focus}/>}
+            {expanded && (focus.kind !== "video" || lowQuality !== undefined) &&
+              <MediaPreview key={focus.id} project={project.id} row={focus}
+                lowQuality={qualityOverride?.media === focus.id ? qualityOverride.low : lowQuality}
+                onLowQuality={low => setQualityOverride({media: focus.id, low})}/>}
+
           </details>
           <MediaNavigation index={position} count={visible.length} move={move}/>
         </div>}

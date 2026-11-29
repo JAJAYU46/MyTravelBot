@@ -16,7 +16,7 @@ const tabs: { id: Page; label: string; title: string; detail: string }[] = [
   { id: "export", label: "Export", title: "Export your project", detail: "Render your film, photobook, or both from the saved edits." },
 ];
 
-type Status = { source: string; output: string; tools: Record<string, boolean> };
+type Status = { source: string; output: string; library_low_quality: boolean; tools: Record<string, boolean> };
 type Desktop = Window & { pywebview?: { api: { pick(kind: string): Promise<string | null> } } };
 
 function App() {
@@ -27,6 +27,7 @@ function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
+  const preferenceWrites = useRef<Promise<unknown>>(Promise.resolve());
   const [tree, setTree] = useState<Branch | null>(null);
   const [media, setMedia] = useState<Media[]>([]);
   const [film, setFilm] = useState<Film | null>(null);
@@ -53,9 +54,8 @@ function App() {
 
   useEffect(() => {
     void perform(async () => {
-      const [app, folders] = await Promise.all([api<Status>("/api/status"), api<Branch | null>("/api/tree"), fetchProjects()]);
-      setStatus(app);
-      setTree(folders);
+      await Promise.all([api<Status>("/api/status").then(setStatus),
+        api<Branch | null>("/api/tree").then(setTree), fetchProjects()]);
     });
   }, []);
 
@@ -122,7 +122,7 @@ function App() {
           setSceneLabels(result.scene_labels);
           setSuggestions(result.suggestions || {});
         }
-        if (current.action === "scan") {
+        if (["scan", "analyze", "film", "book"].includes(current.action) && current.status === "done") {
           const rows = await api<Media[]>(endpoint(project.id, "/media"));
           if (!stopped) setMedia(rows);
         }
@@ -269,9 +269,16 @@ function App() {
           </section></>}
         {project && page === "library" && <Library key={project.id} project={project} tree={tree} rows={media.map(row => ({ ...row, suggestion: suggestions[row.id], scene_labels: sceneLabels[row.id] }))}
           busy={busy || patching} pick={pick} run={run} patch={patchProject} action={perform}
+          lowQuality={status?.library_low_quality} onLowQuality={low => {
+            setStatus(previous => previous && {...previous, library_low_quality: low});
+            const write = preferenceWrites.current.then(() => api("/api/preferences/library-low-quality", "PUT", {low}));
+            preferenceWrites.current = write.catch(() => {});
+            void perform(async () => { await write; });
+          }}
           correct={async (id, value) => { await api(endpoint(project.id, "/media/" + id), "PATCH", { value });
             setMedia(await api<Media[]>(endpoint(project.id, "/media"))); }} />}
         {project && page === "film" && <FilmEditor key={project.id} project={project} rows={media} film={film}
+          onShotPlan={plan => patchProject({settings: {shot_plan: plan}})}
           onSoundtrack={track => setProject(active => active?.id === project.id ?
             {...active, settings: {...active.settings, soundtrack_draft: track}} : active)}
           change={editChanged} save={save} preview={preview} busy={busy} pick={pick}

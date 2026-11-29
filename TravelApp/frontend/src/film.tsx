@@ -4,11 +4,12 @@ import { ReplaceMedia } from "./replace-media";
 import { SourceWindow } from "./source-window";
 import type { SourceRange } from "./source-window";
 import { adjustBoundary, api, clock, endpoint, filename, newClip, place, scope, thumbnail } from "./model";
-import type { Clip, Film, Media, Music, Pick, Project, Run, Style } from "./model";
+import type { Clip, Film, Media, Music, Pick, Project, Run, ShotPlan, Style } from "./model";
 
 type Props = {
   project: Project; rows: Media[]; film: Film | null; change(film: Film): void; save(film: Film, target?: string): Promise<void>;
   onSoundtrack(track: Music): void;
+  onShotPlan(plan: ShotPlan): Promise<void>;
   preview: string; busy: boolean; pick: Pick; run: Run; action(operation: () => Promise<void>): Promise<void>; alert(text: string, bad?: boolean): void;
 };
 
@@ -69,7 +70,7 @@ function Milliseconds({ label, value, min = 0, max, commit, disabled = false }: 
     }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}/></label>;
 }
 
-export function FilmEditor({ project, rows, film, change, save, onSoundtrack, preview, busy, pick, run, action, alert }: Props) {
+export function FilmEditor({ project, rows, film, change, save, onSoundtrack, onShotPlan, preview, busy, pick, run, action, alert }: Props) {
   const [music, setMusic] = useState<Music | null>(() => {
     const draft = project.settings.soundtrack_draft;
     return draft && draft.path !== film?.music.path ? draft : film?.music || draft || null;
@@ -78,10 +79,18 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, pr
   const [loadingMusic, setLoadingMusic] = useState(false);
   const [audioVersion, setAudioVersion] = useState(0);
   const musicFile = useRef<HTMLInputElement>(null);
+  const [plan, setPlan] = useState<ShotPlan>(film?.shot_plan || project.settings.shot_plan || {mode: "auto"});
+  function updatePlan(next: ShotPlan) {
+    setPlan(next);
+    if (next.mode !== "auto" && (!Number.isInteger(next.target) || (next.target || 0) < 1)) return;
+    if (film) change({...film, shot_plan: next});
+    else void action(() => onShotPlan(next));
+  }
   const [style, setStyle] = useState<Style>(film?.style || "Cinematic");
   const [mode, setMode] = useState("fast");
   const [ambient, setAmbient] = useState(film?.render.ambient || false);
   const [audioPosition, setAudioPosition] = useState(0);
+  const [lowQuality, setLowQuality] = useState(true);
   const [playhead, setPlayhead] = useState(0);
   const [focused, setFocused] = useState("");
   const [source, setSource] = useState("");
@@ -195,7 +204,7 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, pr
 
   async function generate(resample: boolean) {
     if (!music) return;
-    await run("film", { music, style, mode, resample, ambient: style === "Diary" && ambient });
+    await run("film", { music, style, mode, resample, shot_plan: plan, ambient: style === "Diary" && ambient });
     setPlayhead(0); setFocused(""); setUndo([]); setRedo([]);
   }
 
@@ -234,12 +243,29 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, pr
             <option value="fast">Fast Mode</option><option value="smart">Smart Mode</option></select></label>
           {style === "Diary" && <label className="check"><input type="checkbox" checked={ambient} onChange={event => setAmbient(event.target.checked)}/> Mix ambient sound</label>}
         </div>
+        <div className="row wrap">
+          <label className="field compact"><span>Shot count</span><select aria-label="Shot count" value={plan.mode} onChange={event => {
+            const mode = event.target.value as ShotPlan["mode"];
+            updatePlan(mode === "auto" ? {mode} : {mode, target: mode === "exact" ? 65 : 20});
+          }}><option value="auto">Auto</option><option value="exact">Exact shot count</option><option value="approximate">Approximate shot count</option></select></label>
+          {plan.mode === "exact" && <label className="field compact"><span>Exact shots</span><input aria-label="Exact shots" type="number" min={1} step={1}
+            value={plan.target || ""} onChange={event => updatePlan({mode: "exact", target: +event.target.value})}/></label>}
+          {plan.mode === "approximate" && <label className="field compact"><span>Target shots</span><select aria-label="Target shots" value={plan.target}
+            onChange={event => updatePlan({mode: "approximate", target: +event.target.value})}>
+            {[20, 50, 100, 150, 200].map(count => <option key={count} value={count}>Around {count}</option>)}</select></label>}
+          {music && !!plan.target && <small>{((music.end_ms - music.start_ms) / plan.target / 1000).toFixed(2)} seconds per shot on average
+            {(music.end_ms - music.start_ms) / plan.target < 750 ? " · Very fast pacing" : ""}</small>}
+        </div>
         <div className="row wrap"><button className="primary" disabled={busy || loadingMusic || !music || !library.length}
           onClick={() => void action(() => generate(false))}>Auto generate</button>
           <button disabled={busy || loadingMusic || !film || !music || !library.length} onClick={() => void action(() => generate(true))}>Resample unlocked clips</button></div>
       </section>
       <section className="panel section viewer"><div className="section-header"><h2>Film preview</h2>
-        <button disabled={busy || !film} onClick={() => void action(async () => {if (film) {await save(film); await run("preview");}})}>Build playback preview</button></div>
+        <div className="row wrap"><label className="check"><input type="checkbox" checked={lowQuality}
+          onChange={event => setLowQuality(event.target.checked)}/>Low Quality</label>
+          <button disabled={busy || !film} onClick={() => void action(async () => {
+            if (film) {await save(film); await run("preview", {low_quality: lowQuality});}
+          })}>Build playback preview</button></div></div>
         <div className="video-frame">
           {preview ? <video ref={video} controls src={preview} onTimeUpdate={() => setPlayhead(Math.round((video.current?.currentTime || 0) * 1000))}/> :
             display ? <><img alt={filename(display.path)} src={thumbnail(project.id, display.media_id, display.source_in_ms)}
