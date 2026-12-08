@@ -14,9 +14,9 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .colors import COLOR_VERSION, FRAME_TAGS, OUTPUT_TAGS, display_photo, photo_normalization, video_color, video_normalization, video_track
-from .core import canon, command, executable
-from .media import duration_of, probe
-from .sampling import select
+from .core import canon, command, executable, sampling_focus
+from .media import chronology, duration_of, probe
+from .sampling import FOCUS_STRONG_MATCH, focus_boost, select, usable_focus
 from .preview_cache import PreviewCache, preview_lock
 
 STYLES = {
@@ -93,13 +93,17 @@ def reference(item):
     return {"media_id": item["id"], "path": item["path"], "kind": item["kind"]}
 
 
-def make_clip(item, duration, transition="cut", title=""):
+def make_clip(item, duration, transition="cut", title="", focus=None):
     clip = {"id": uuid4().hex, **reference(item), "duration_ms": duration,
             "source_in_ms": 0, "source_out_ms": 0, "fit": "blur" if item["kind"] == "video" else "fit",
             "transition": transition, "title": title, "motion": False}
     if item["kind"] == "video":
         highlights = item.get("analysis", {}).get("highlights", [])
         start = highlights[0]["start_ms"] if highlights else 0
+        if highlights and focus_boost(highlights[0].get("focus_scores"), focus):
+            # Anchor the actual rendered window to the classified frame, even for a short slot.
+            time = highlights[0]["frame_ms"]
+            start = max(time if duration < 80 else time - duration // 2, min(time, start))
         start = min(start, max(0, item["duration_ms"] - min(duration, item["duration_ms"])))
         clip.update(source_in_ms=start, source_out_ms=min(item["duration_ms"], start + duration))
     return clip
@@ -150,18 +154,99 @@ def approximate_count(target, minimum, maximum, duration, style, beats, locked, 
     return min(range(low, high + 1), key=score)
 
 
-def generate_film(project, items, music, style, seed=0, previous=None, ambient=False, plan=None, chronological_ids=None):
+def film_preferences(project, previous):
+    preferences = project["settings"].get("preferences", {})
+    manual = [clip for clip in (previous or {}).get("clips", []) if clip.get("locked")]
+    omitted = (previous or {}).get("omitted_media_ids", [])
+    excluded = set(preferences.get("excluded", [])) | set(omitted) | {clip["media_id"] for clip in manual}
+    return {**preferences, "excluded": list(excluded)}, manual, omitted
+
+
+def sample_film(items, count, preferences, seed, focus=None):
+    sampled = select(items, count, "film", preferences, seed, focus)
+    target = count - len(sampled)
+    if target <= 0:
+        return sampled
+    extras = []
+    for item in sampled:
+        for highlight in item["analysis"].get("highlights", [])[1:]:
+            extras.append({**item, "analysis": {**item["analysis"], "highlights": [highlight]}})
+    def priority(item):
+        highlight = item["analysis"]["highlights"][0]
+        return highlight["quality"] + focus_boost(highlight.get("focus_scores"), focus)
+    extras.sort(key=priority, reverse=True)
+    return sampled + extras[:target]
+
+
+def resample_focused_film(project, items, previous, music, style, ambient, seed, focus, plan):
+    if music["path"] != previous["music"]["path"] or trim_range(music) != trim_range(previous["music"]):
+        raise ValueError("Use Auto generate to change the soundtrack or trim. Resampling keeps the existing slots.")
+    slots = sum(not clip.get("locked") for clip in previous["clips"])
+    if plan["mode"] == "exact" and plan["target"] != len(previous["clips"]):
+        raise ValueError("Use Auto generate to change the exact shot count. Resampling keeps the existing slots.")
+    if not slots:
+        return previous
+    preferences, _, _ = film_preferences(project, previous)
+    selected = sample_film(items, slots, preferences, seed, focus)
+    if len(selected) > slots:
+        raise ValueError(f"{len(selected)} pinned sources exceed the {slots} unlocked slots. Unpin a source or use Auto generate.")
+    if len(selected) < slots:
+        raise ValueError(f"The current scope and preferences provide {len(selected)} eligible shots for {slots} unlocked slots. "
+                         "Adjust the scope or use Auto generate.")
+    def source_order(item):
+        highlights = item["analysis"].get("highlights", [])
+        return (*chronology(item), highlights[0]["frame_ms"] if highlights else 0)
+
+    ordered = sorted(selected, key=source_order)
+    candidates = iter(ordered)
+    clips = []
+    for clip in previous["clips"]:
+        if clip.get("locked"):
+            clips.append(clip)
+            continue
+        item = next(candidates)
+        replacement = make_clip(item, clip["duration_ms"], clip["transition"], clip["title"], focus)
+        replacement.update(timeline_ms=clip["timeline_ms"],
+                           motion=style == "Cinematic" and item["kind"] == "image")
+        clips.append(replacement)
+    return {**previous, "clips": clips, "seed": seed, "shot_plan": plan, "style": style,
+            "render": {**previous["render"], "ambient": ambient}}
+
+
+def focus_warnings(items, clips, focus):
+    evidence = {item["id"]: item.get("focus_samples", []) for item in items}
+    strong = {label: 0 for label in focus["labels"]}
+    unmatched = 0
+    for clip in clips:
+        if clip.get("locked"):
+            continue
+        frames = [entry for entry in evidence.get(clip["media_id"], []) if usable_focus(entry["metrics"]) and
+                  (clip["kind"] == "image" or clip["source_in_ms"] <= entry["frame_ms"] < clip["source_out_ms"])]
+        matches = [label for label in strong if any(entry["scores"][label] >= FOCUS_STRONG_MATCH for entry in frames)]
+        for label in matches:
+            strong[label] += 1
+        unmatched += not matches
+    if not any(not clip.get("locked") for clip in clips):
+        return []
+    absent = [label.capitalize() for label, count in strong.items() if not count]
+    if not absent and not unmatched:
+        return []
+    message = f"{unmatched} sampled shot(s) had no strong match to the selected subjects." if unmatched else ""
+    if absent:
+        message += (" " if message else "") + f"No strong sampled match for {', '.join(absent)}."
+    return [message]
+
+
+def generate_film(project, items, music, style, seed=0, previous=None, ambient=False, plan=None, chronological_ids=None,
+                  focus=None):
     start, end = trim_range(music)
     duration = end - start
     strategy = STYLES[style]
     features = music_features(music["path"], start, end)
-    manual = [clip for clip in (previous or {}).get("clips", []) if clip.get("locked")]
+    preferences, manual, omitted = film_preferences(project, previous)
     if not items and not manual:
         raise ValueError("There is no usable media in the selected folders.")
-    preferences = project["settings"].get("preferences", {})
-    omitted = (previous or {}).get("omitted_media_ids", [])
-    excluded = set(preferences.get("excluded", [])) | set(omitted) | {clip["media_id"] for clip in manual}
-    preferences = {**preferences, "excluded": list(excluded)}
+    excluded = set(preferences["excluded"])
     plan = shot_plan(plan)
     count = max(1, round(duration / strategy["shot"]))
     fixed_duration = sum(clip["duration_ms"] for clip in manual)
@@ -183,17 +268,10 @@ def generate_film(project, items, music, style, seed=0, previous=None, ambient=F
         else:
             count = approximate_count(requested, minimum, maximum, duration, style, features["beats"],
                                       len(manual), duration - fixed_duration)
-    sampled = select(items, max(1, count - len(manual)), "film", preferences, seed) if (
+    sampled = sample_film(items, max(1, count - len(manual)), preferences, seed, focus) if (
         fixed_duration < duration and (plan["mode"] == "auto" or count > len(manual))) else []
     chronological_ids = chronological_ids if chronological_ids is not None else [item["id"] for item in items]
     order = {media_id: position for position, media_id in enumerate(chronological_ids)}
-    extras = []
-    target = max(0, count - len(manual) - len(sampled))
-    for item in sampled:
-        for highlight in item["analysis"].get("highlights", [])[1:]:
-            extras.append({**item, "analysis": {**item["analysis"], "highlights": [highlight]}})
-    extras.sort(key=lambda item: item["analysis"]["highlights"][0]["quality"], reverse=True)
-    sampled.extend(extras[:target])
     if manual and sum(clip["duration_ms"] for clip in manual) > duration:
         raise ValueError("The manually edited clips exceed the music length.")
     entries = [(None, row) for row in sampled] + [(dict(clip), None) for clip in manual]
@@ -202,7 +280,8 @@ def generate_film(project, items, music, style, seed=0, previous=None, ambient=F
         if clip:
             return order.get(clip["media_id"], len(order)), clip["source_in_ms"]
         highlights = item["analysis"].get("highlights", [])
-        return order[item["id"]], highlights[0]["start_ms"] if highlights else 0
+        anchor = "frame_ms" if focus else "start_ms"
+        return order[item["id"]], highlights[0][anchor] if highlights else 0
     entries.sort(key=source_order)
     locked = iter(manual)
     entries = [(dict(next(locked)), None) if existing else (None, item) for existing, item in entries]
@@ -243,7 +322,7 @@ def generate_film(project, items, music, style, seed=0, previous=None, ambient=F
             event = (item["day"], item["event"])
             title = "  /  ".join(value for value in event if value) if event != group else ""
             group = event
-            clip = make_clip(item, cut - cursor, strategy["transition"] if index else "cut", title)
+            clip = make_clip(item, cut - cursor, strategy["transition"] if index else "cut", title, focus)
             clip["motion"] = style == "Cinematic" and item["kind"] == "image"
             remaining -= 1
         clips.append(clip)
@@ -260,6 +339,8 @@ def generate_film(project, items, music, style, seed=0, previous=None, ambient=F
 
 
 def validate_film(film):
+    if "sampling_focus" in film:
+        sampling_focus(film["sampling_focus"])
     if not isinstance(film.get("music"), dict) or not isinstance(film.get("render"), dict):
         raise ValueError("The film requires valid music and render settings.")
     start, end = trim_range(film["music"])

@@ -5,12 +5,13 @@ from threading import RLock
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .book import export_book, generate_book, select_locked_still, validate_book
-from .core import atomic_json, canon, inside, sampling_date_range
-from .film import build_playback_preview, generate_film, render_film, shot_plan, trim_range, validate_film
+from .core import atomic_json, canon, inside, sampling_date_range, sampling_focus
+from .film import (build_playback_preview, film_preferences, focus_warnings, generate_film,
+                   render_film, resample_focused_film, shot_plan, trim_range, validate_film)
 from .media import inspect, media_rows, scan, timestamp
-from .sampling import analyze_library
+from .sampling import analyze_library, focus_candidates
 from .previews import indexed_source, source_preview
-from .smart import enhance
+from .smart import classify_focus, enhance
 
 
 def validate_edit(body):
@@ -46,7 +47,7 @@ class Studio:
         with self.lock:
             state = self.store.project(project)
             edit["project_id"], edit["folders"] = project, state["folders"]
-            self.copy_date_range(edit, state)
+            self.copy_sampling_settings(edit, state)
             validate_edit(edit)
             internal = self.store.edit_path(project, edit["kind"])
             external = self.store.protect(destination) if destination else None
@@ -63,12 +64,13 @@ class Studio:
             return edit
 
     @staticmethod
-    def copy_date_range(edit, state):
-        value = state["settings"].get("sampling_date_range")
-        if value:
-            edit["sampling_date_range"] = value
-        else:
-            edit.pop("sampling_date_range", None)
+    def copy_sampling_settings(edit, state):
+        keys = ("sampling_date_range", "sampling_focus") if edit["kind"] == "travel" else ("sampling_date_range",)
+        for key in keys:
+            if key in state["settings"]:
+                edit[key] = state["settings"][key]
+            else:
+                edit.pop(key, None)
         return edit
 
     def import_edit(self, path, project=None):
@@ -77,7 +79,8 @@ class Studio:
             edit = validate_edit(json.load(file))
         paths = [str(Path(ref["path"]).expanduser().resolve().parent) for ref in references(edit)]
         folders = self.store.source_folders([*edit["folders"], *paths])
-        settings = {"sampling_date_range": edit["sampling_date_range"]} if "sampling_date_range" in edit else None
+        keys = ("sampling_date_range", "sampling_focus") if edit["kind"] == "travel" else ("sampling_date_range",)
+        settings = {key: edit[key] for key in keys if key in edit} or None
         if project:
             state = self.store.project(project)
             folders = self.store.source_folders([*state["folders"], *folders])
@@ -207,6 +210,20 @@ class Studio:
             return scan(store, project, report)
         if action in ("analyze", "film", "book"):
             required, still_warnings = [], []
+            focus, previous, plan, preserve_slots = None, None, None, False
+            if action == "film":
+                preference = sampling_focus(state["settings"].get("sampling_focus"))
+                custom = preference["mode"] == "custom"
+                if custom and options.get("mode") != "smart":
+                    raise ValueError("Custom Sampling Focus requires Smart Mode. Switch modes or choose Auto.")
+                if custom and preference["strength"]:
+                    focus = preference
+                plan = shot_plan(options.get("shot_plan", state["settings"].get("shot_plan")))
+                previous = self.load(project, "travel") if (
+                    options.get("resample") or plan["mode"] != "auto" or focus or
+                    state["settings"].get("sampling_date_range", {}).get("enabled")) else None
+                preserve_slots = bool(custom and previous and options.get("resample"))
+
             available = self.available(project)
             if action == "book" and options["settings"].get("lock_video_media"):
                 required, still_warnings = self.locked_video_frames(state, available, report)
@@ -227,29 +244,48 @@ class Studio:
                     still_warnings.insert(0, f"Kept {outside} mandatory film still(s) outside the sampling range or without a capture date.")
                 if unknown:
                     still_warnings.append(f"Skipped {unknown} media source(s) with unknown capture dates for date-range sampling.")
-            items, warnings = self.analyzed(project, options, report, available)
+            if focus or preserve_slots:
+                preferences, _, _ = film_preferences(state, previous)
+                excluded = set(preferences["excluded"])
+                available = [item for item in available if item["id"] not in excluded]
+                if preserve_slots and all(clip.get("locked") for clip in previous["clips"]):
+                    available = []
+            items, warnings = self.analyzed(project, options, report, available) if (available or not (focus or preserve_slots)) else ([], [])
             warnings = still_warnings + warnings if date_range.get("enabled") else warnings + still_warnings
+            if focus:
+                items, focus_stats = classify_focus(store, items, options.get("force", False), report)
+                items = focus_candidates(items, focus)
+                warnings = [warning.replace("Smart Mode fell back to Fast Mode.",
+                                            "Base Smart embeddings were unavailable. Custom Focus used CLIP.")
+                            for warning in warnings]
             result = {"warnings": warnings, "analyzed": len(items),
                       "suggestions": {item["id"]: item["suggestion"] for item in items if "suggestion" in item}}
-            if options.get("mode") == "smart":
+            if options.get("mode") == "smart" and not (focus or preserve_slots):
                 result["scene_labels"] = {item["id"]: item["smart"]["labels"] for item in items
                                           if item.get("smart", {}).get("labels")}
                 store.project(project, settings={"suggestions": result["suggestions"], "scene_labels": result["scene_labels"]})
             if action == "film":
-                plan = shot_plan(options.get("shot_plan", state["settings"].get("shot_plan")))
-                previous = self.load(project, "travel") if (
-                    options.get("resample") or plan["mode"] != "auto" or date_range.get("enabled")) else None
-                if date_range.get("enabled") and not items:
+                if date_range.get("enabled") and not items and not preserve_slots:
                     locked_ms = sum(clip["duration_ms"] for clip in (previous or {}).get("clips", []) if clip.get("locked"))
                     start, end = trim_range(options["music"])
                     if not previous or locked_ms != end - start:
                         raise ValueError("No usable media matches the capture-date range. Widen or clear the range.")
                 seed = (previous.get("seed", 0) + 1) if previous and options.get("resample") else 0
-                generated = generate_film(state, items, options["music"], options["style"], seed, previous,
-                                          options.get("ambient", False), plan, chronological_ids=chronological_ids)
-                if previous:
-                    generated["render"] = {**previous["render"], "ambient": options.get("ambient", False)}
-                    generated["snap"] = previous.get("snap", True)
+                if focus:
+                    report(0, 1, "Generating the timeline with Sampling Focus")
+                if preserve_slots:
+                    generated = resample_focused_film(state, items, previous, options["music"], options["style"],
+                                                    options.get("ambient", False), seed, focus, plan)
+                else:
+                    generated = generate_film(state, items, options["music"], options["style"], seed, previous,
+                                              options.get("ambient", False), plan, chronological_ids=chronological_ids,
+                                              focus=focus)
+                    if previous:
+                        generated["render"] = {**previous["render"], "ambient": options.get("ambient", False)}
+                        generated["snap"] = previous.get("snap", True)
+                if focus:
+                    result["focus_analysis"] = focus_stats
+                    result["warnings"] = focus_warnings(items, generated["clips"], focus) + warnings
                 result["edit"] = self.save(project, generated)
             if action == "book":
                 settings = options["settings"]
@@ -286,7 +322,7 @@ class Studio:
         for kind, edit in (("travel", film), ("book", book)):
             if edit:
                 path = folder / f"{name}.{kind}.json"
-                atomic_json(path, self.copy_date_range(dict(edit), state))
+                atomic_json(path, self.copy_sampling_settings(dict(edit), state))
                 record(f"{kind}.json", path)
         for index, kind in enumerate(formats):
             def stage(current, total, message):

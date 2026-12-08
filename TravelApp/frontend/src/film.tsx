@@ -4,14 +4,14 @@ import { SourcePreferences } from "./source-preferences";
 import { ReplaceMedia } from "./replace-media";
 import { SourceWindow } from "./source-window";
 import type { SourceRange } from "./source-window";
-import { adjustBoundary, api, clock, deleteClip, endpoint, filename, newClip, place, scope, thumbnail } from "./model";
-import type { Clip, Film, Media, Music, Pick, Project, Run, ShotPlan, Style } from "./model";
+import { adjustBoundary, api, autoFocus, clock, deleteClip, endpoint, filename, focusLabels, newClip, place, scope, thumbnail } from "./model";
+import type { Clip, Film, Media, Music, Pick, Project, Run, SamplingFocus, ShotPlan, Style } from "./model";
 
 type Props = {
   project: Project; rows: Media[]; film: Film | null; change(film: Film): void; save(film: Film, target?: string): Promise<void>;
   onSoundtrack(track: Music): void;
   onShotPlan(plan: ShotPlan): Promise<void>;
-  patch(body: object): Promise<void>; patching: boolean;
+  patch(body: object): Promise<void>; patching: boolean; completedGeneration?: string;
   preview: string; busy: boolean; pick: Pick; run: Run; action(operation: () => Promise<void>): Promise<void>; alert(text: string, bad?: boolean): void;
 };
 
@@ -72,7 +72,7 @@ function Milliseconds({ label, value, min = 0, max, commit, disabled = false }: 
     }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}/></label>;
 }
 
-export function FilmEditor({ project, rows, film, change, save, onSoundtrack, onShotPlan, patch, patching, preview, busy, pick, run, action, alert }: Props) {
+export function FilmEditor({ project, rows, film, change, save, onSoundtrack, onShotPlan, patch, patching, completedGeneration, preview, busy, pick, run, action, alert }: Props) {
   const [music, setMusic] = useState<Music | null>(() => {
     const draft = project.settings.soundtrack_draft;
     return draft && draft.path !== film?.music.path ? draft : film?.music || draft || null;
@@ -90,6 +90,21 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
   }
   const [style, setStyle] = useState<Style>(film?.style || "Cinematic");
   const [mode, setMode] = useState("fast");
+  const focus = project.settings.sampling_focus ?? film?.sampling_focus ?? autoFocus;
+  const [strength, setStrength] = useState(focus.strength);
+  useEffect(() => setStrength(focus.strength), [focus.strength]);
+  const focusNeedsSmart = focus.mode === "custom" && mode !== "smart";
+  const saveFocus = (next: SamplingFocus) => action(async () => {
+    try { await patch({settings: {sampling_focus: next}}); }
+    catch (error) { setStrength(focus.strength); throw error; }
+  });
+  function toggleFocus(label: SamplingFocus["labels"][number]) {
+    const labels = focus.labels.includes(label) ? focus.labels.filter(item => item !== label) : [...focus.labels, label];
+    void saveFocus({mode: labels.length ? "custom" : "auto", labels, strength});
+  }
+  function commitStrength(value: number) {
+    if (value !== focus.strength && !patching) void saveFocus({...focus, strength: value});
+  }
   const [ambient, setAmbient] = useState(film?.render.ambient || false);
   const [audioPosition, setAudioPosition] = useState(0);
   const [lowQuality, setLowQuality] = useState(true);
@@ -101,6 +116,13 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
   const [slipOpen, setSlipOpen] = useState(false);
   const [undo, setUndo] = useState<Film[]>([]);
   const [redo, setRedo] = useState<Film[]>([]);
+  useEffect(() => {
+    if (!completedGeneration) return;
+    setPlayhead(0);
+    setFocused("");
+    setUndo([]);
+    setRedo([]);
+  }, [completedGeneration]);
   const audio = useRef<HTMLAudioElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const dragged = useRef("");
@@ -229,9 +251,8 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
   }
 
   async function generate(resample: boolean) {
-    if (!music) return;
+    if (!music || focusNeedsSmart || patching) return;
     await run("film", { music, style, mode, resample, shot_plan: plan, ambient: style === "Diary" && ambient });
-    setPlayhead(0); setFocused(""); setUndo([]); setRedo([]);
   }
 
   return <div className="editor-stack">
@@ -282,9 +303,28 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
           {music && !!plan.target && <small>{((music.end_ms - music.start_ms) / plan.target / 1000).toFixed(2)} seconds per shot on average
             {(music.end_ms - music.start_ms) / plan.target < 750 ? " · Very fast pacing" : ""}</small>}
         </div>
-        <div className="row wrap"><button className="primary" disabled={lockedUI || loadingMusic || !music || !library.length}
+        <fieldset className="focus-settings" disabled={lockedUI || patching}>
+          <legend>Sampling Focus</legend>
+          <div className="row wrap">
+            <button type="button" aria-pressed={focus.mode === "auto"}
+              onClick={() => void saveFocus({mode: "auto", labels: [], strength})}>Auto</button>
+            {focusLabels.map(label => <button type="button" key={label} aria-pressed={focus.labels.includes(label)}
+              onClick={() => toggleFocus(label)}>{label[0].toUpperCase() + label.slice(1)}</button>)}
+          </div>
+          {focus.mode === "custom" && <label className="field compact focus-strength">
+            <span>Focus Strength · {strength}%</span><input type="range" aria-label="Focus Strength" min={0} max={100}
+              value={strength} onChange={event => setStrength(+event.target.value)}
+              onPointerUp={event => commitStrength(+event.currentTarget.value)}
+              onBlur={event => commitStrength(+event.currentTarget.value)}
+              onKeyUp={event => commitStrength(+event.currentTarget.value)}/>
+            <small>Subject preference in sampling</small>
+          </label>}
+          {focusNeedsSmart && <div className="row wrap"><small>Custom Focus requires Smart Mode.</small>
+            <button type="button" onClick={() => setMode("smart")}>Switch to Smart Mode</button></div>}
+        </fieldset>
+        <div className="row wrap"><button className="primary" disabled={lockedUI || loadingMusic || patching || focusNeedsSmart || !music || !library.length}
           onClick={() => void action(() => generate(false))}>Auto generate</button>
-          <button disabled={lockedUI || loadingMusic || !film || !music || !library.length} onClick={() => void action(() => generate(true))}>Resample unlocked clips</button></div>
+          <button disabled={lockedUI || loadingMusic || patching || focusNeedsSmart || !film || !music || !library.length} onClick={() => void action(() => generate(true))}>Resample unlocked clips</button></div>
       </section>
       <section className="panel section viewer"><div className="section-header"><h2>Film preview</h2>
         <div className="row wrap"><label className="check"><input type="checkbox" checked={lowQuality}

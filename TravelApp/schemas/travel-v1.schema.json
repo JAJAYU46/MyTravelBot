@@ -230,6 +230,19 @@
         "fps"
       ]
     },
+    "sampling_focus": {
+      "type": "object",
+      "required": ["mode", "labels", "strength"],
+      "properties": {
+        "mode": { "enum": ["auto", "custom"] },
+        "labels": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["landscape", "human", "animal", "city", "architecture", "food"] }
+        },
+        "strength": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
     "shot_plan": {
       "type": "object",
       "required": [

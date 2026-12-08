@@ -1,14 +1,189 @@
 import hashlib
 import re
+from json import JSONDecodeError
+from subprocess import SubprocessError
 from pathlib import Path
 
 import numpy as np
-from PIL import ImageOps
+from PIL import Image, ImageOps
 
-from .core import ROOT, config
-from .sampling import cached, open_frame
+from .core import FOCUS_LABELS, ROOT, config
+from .sampling import ANALYSIS_VERSION, cached, metrics, open_frame, thumbnail
 
 SMART_VERSION = 1
+FOCUS_VERSION = 1
+
+# Each subject is scored independently against general and subject-specific negatives.
+FOCUS_PROMPTS = {
+    "landscape": ("a photo of a mountain landscape", "a wide natural landscape with sea, forests or lakes",
+                  "an indoor still life photograph"),
+    "human": ("a photo of a woman or a man, including a person in uniform", "a photo of people, a person, or a human face",
+              "a still life, an animal, or a landscape"),
+    "animal": ("a photo of a cat, dog, or pet", "a wildlife photograph of an animal or bird",
+               "a photograph of a building or a street"),
+    "city": ("a photo of a city street or downtown street scene", "a photo of a city skyline, buildings and traffic",
+             "a landscape in the countryside"),
+    "architecture": ("a photo of a building or landmark", "architectural photography of a church, temple, or building",
+                     "a nature and wildlife photograph"),
+    "food": ("a close-up photo of food or a drink", "a meal or a cup of coffee",
+             "an outdoor photo of scenery or buildings"),
+}
+CLIP_MEAN = np.array([.48145466, .4578275, .40821073], dtype=np.float32)
+CLIP_STD = np.array([.26862954, .26130258, .27577711], dtype=np.float32)
+
+
+class FocusModel:
+    def __init__(self, options):
+        model = ROOT / Path(options.get("focus_model") or "data/models/focus-clip.onnx").expanduser()
+        tokenizer = ROOT / Path(options.get("focus_tokenizer") or "data/models/focus-tokenizer.json").expanduser()
+        for key, path in (("focus_model", model), ("focus_tokenizer", tokenizer)):
+            if not path.is_file():
+                raise ValueError(f"Missing {key}: {path.name}. Install the local CLIP files or choose Auto.")
+        self.paths = model, tokenizer
+        self.session = None
+        self.text_embeddings = None
+        digests = []
+        for path in (model, tokenizer):
+            with path.open("rb") as source:
+                digests.append(hashlib.file_digest(source, "sha256").hexdigest())
+        self.version = (FOCUS_VERSION, ANALYSIS_VERSION, tuple(digests), tuple(FOCUS_PROMPTS.items()))
+
+    def load(self):
+        try:
+            from onnxruntime import InferenceSession, RunOptions, SessionOptions
+            from tokenizers import Tokenizer
+        except ImportError as error:
+            raise ValueError(f"Install onnxruntime and tokenizers to use Custom Focus. {error}") from error
+        model, tokenizer = self.paths
+        settings = SessionOptions()
+        settings.intra_op_num_threads = 2
+        settings.inter_op_num_threads = 1
+        session = InferenceSession(str(model), sess_options=settings, providers=["CPUExecutionProvider"])
+        if {entry.name for entry in session.get_inputs()} != {"input_ids", "attention_mask", "pixel_values"} or not (
+                {"image_embeds", "text_embeds"} <= {entry.name for entry in session.get_outputs()}):
+            raise ValueError("Custom Focus requires the CLIP joint image/text ONNX export.")
+        tokens = Tokenizer.from_file(str(tokenizer))
+        tokens.enable_truncation(max_length=77)
+        tokens.enable_padding(pad_id=tokens.token_to_id("<|endoftext|>"), pad_token="<|endoftext|>")
+        prompts = [prompt for label in FOCUS_LABELS for prompt in FOCUS_PROMPTS[label]]
+        encodings = tokens.encode_batch(prompts)
+        self.text = {"input_ids": np.array([entry.ids for entry in encodings], dtype=np.int64),
+                     "attention_mask": np.array([entry.attention_mask for entry in encodings], dtype=np.int64)}
+        self.image_run = RunOptions()
+        self.image_run.only_execute_path_to_fetches = True
+        self.session = session
+
+    def infer(self, image):
+        if self.session is None:
+            self.load()
+        pixels = np.asarray(ImageOps.fit(image, (224, 224), Image.Resampling.BICUBIC), dtype=np.float32) / 255
+        pixels = ((pixels - CLIP_MEAN) / CLIP_STD).transpose(2, 0, 1)[None].copy()
+        inputs = {**self.text, "pixel_values": pixels}
+        if self.text_embeddings is None:
+            image_embeds, self.text_embeddings = self.session.run(["image_embeds", "text_embeds"], inputs)
+        else:
+            image_embeds, = self.session.run(["image_embeds"], inputs, self.image_run)
+        return focus_scores(image_embeds, self.text_embeddings)
+
+
+def focus_scores(image, text):
+    if not np.all(np.isfinite(image)) or not np.all(np.isfinite(text)):
+        raise ValueError("CLIP returned non-finite embeddings.")
+    image_norm = np.linalg.norm(image)
+    text_norms = np.linalg.norm(text, axis=1)
+    if image_norm <= 0 or np.any(text_norms <= 0):
+        raise ValueError("CLIP returned an empty embedding.")
+    similarity = (text / text_norms[:, None]) @ (image.reshape(-1) / image_norm)
+    scores = {}
+    for label, (first, second, negative) in zip(FOCUS_LABELS, similarity.reshape(len(FOCUS_LABELS), 3)):
+        margin = float(max(first, second) - negative)
+        scores[label] = round(max(0., min(1., (margin - .02) / .055)), 4)
+    return scores
+
+
+def focus_times(item):
+    if item["kind"] == "image":
+        return [0]
+    duration = item["duration_ms"]
+    available = max(0, duration - min(550, duration // 3))
+    times = {candidate["frame_ms"] for candidate in item["analysis"].get("highlights", [])}
+    # Fill gaps in the quality-selected timestamps with at most three probes.
+    for position in (.15, .50, .85):
+        point = round(available * position)
+        if all(abs(point - existing) > min(900, duration // 5) for existing in times):
+            times.add(point)
+    return sorted(times)
+
+
+def valid_focus_metrics(values):
+    if not isinstance(values, dict):
+        return False
+    identity = values.get("hash")
+    return (isinstance(identity, str) and re.fullmatch(r"[0-9a-f]{16}", identity) is not None and
+            all(type(values.get(key)) in (int, float) and 0 <= values[key] <= 1 for key in ("quality", "exposure")))
+
+
+def focus_valid(entries, times):
+    return (isinstance(entries, list) and len(entries) == len(times) and
+            all(isinstance(entry, dict) and entry.get("frame_ms") == time and
+                isinstance(entry.get("scores"), dict) and set(entry["scores"]) == set(FOCUS_LABELS) and
+                all(type(score) in (int, float) and 0 <= score <= 1 for score in entry["scores"].values()) and
+                valid_focus_metrics(entry.get("metrics"))
+                for entry, time in zip(entries, times)))
+
+
+def classify_focus(store, items, force=False, report=lambda *args: None):
+    if not items:
+        return [], {"eligible": 0, "cached": 0, "classified": 0}
+    try:
+        model = FocusModel(config())
+    except Exception as error:
+        raise ValueError(f"Custom Focus could not start. {error}") from error
+    report(0, len(items), f"Classifying {len(items)} eligible media sources on CPU")
+    result, misses = [], 0
+    for index, item in enumerate(items):
+        times = focus_times(item)
+        computed = False
+
+        def compute():
+            nonlocal computed
+            computed = True
+            entries = []
+            for time in times:
+                report(index, len(items), f"Classifying {Path(item['path']).name} at {time / 1000:.2f}s")
+                if item["kind"] == "image":
+                    with Image.open(thumbnail(store, item)) as prepared:
+                        image = prepared.convert("RGB")
+                else:
+                    image = open_frame(item["path"], "video", time)
+                try:
+                    scores = model.infer(image)
+                except Exception as error:
+                    raise ValueError(str(error)) from error
+                entries.append({"frame_ms": time, "scores": scores, "metrics": metrics(image)})
+            return entries
+
+        version = (model.version, tuple(times))
+        try:
+            try:
+                entries = cached(store, item, "film-focus", version, compute, force)
+            except JSONDecodeError:
+                if computed:
+                    raise
+                entries = None
+            if not computed and not focus_valid(entries, times):
+                entries = cached(store, item, "film-focus", version, compute, True)
+        except (ValueError, OSError, RuntimeError, SubprocessError) as error:
+            raise ValueError(f"Custom Focus failed on {Path(item['path']).name}. {error}") from error
+        if not focus_valid(entries, times):
+            raise ValueError(f"Custom Focus returned invalid classifications for {Path(item['path']).name}.")
+        misses += int(computed)
+        if not computed:
+            report(index, len(items), f"Reused classification for {Path(item['path']).name}")
+        result.append({**item, "focus_samples": entries})
+    report(len(items), len(items), f"Focus classifications: {len(items) - misses} reused, {misses} computed. Ranking candidates.")
+    return result, {"eligible": len(items), "cached": len(items) - misses, "classified": misses}
+
 
 
 class SmartModel:

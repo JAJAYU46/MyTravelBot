@@ -4,6 +4,8 @@
   "ffprobe": "",
   "exiftool": "",
   "smart_model": "",
+  "focus_model": "data/models/focus-clip.onnx",
+  "focus_tokenizer": "data/models/focus-tokenizer.json",
   "smart_labels": [],
   "smart_labels_file": "",
   "smart_batch_size": 1,

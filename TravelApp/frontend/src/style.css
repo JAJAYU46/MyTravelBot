@@ -52,6 +52,10 @@ progress { accent-color: var(--accent); height: 11px; }
 .sidebar { position: sticky; top: 0; height: 100vh; background: var(--nav); color: #fff; display: flex; flex-direction: column; padding: 27px 15px 19px; }
 .brand { display: flex; gap: 11px; align-items: center; padding: 0 5px 29px; }
 .brand-mark, .section-mark, .item-icon { display: grid; place-items: center; flex: 0 0 auto; border-radius: 10px; }
+.focus-settings { margin: 10px 0; }
+.focus-settings legend { font-weight: 650; margin-bottom: 6px; }
+.focus-settings button[aria-pressed="true"] { background: #e1edfb; border-color: #3c78b7; color: #173f70; }
+.focus-strength { margin-top: 8px; }
 .sampling-range { margin: 12px 0; }
 .sampling-range p { margin: 6px 0 0; }
 .brand-mark { width: 39px; height: 39px; background: #326ec0; color: white; }

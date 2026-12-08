@@ -2,8 +2,11 @@ export type Page = "projects" | "library" | "film" | "book" | "export";
 export type Label = { label: string; score: number };
 export type SamplingDateRange = { enabled: boolean; start: string; end: string };
 export const unrestrictedDates: SamplingDateRange = { enabled: false, start: "", end: "" };
+export const focusLabels = ["landscape", "human", "animal", "city", "architecture", "food"] as const;
+export type SamplingFocus = { mode: "auto" | "custom"; labels: (typeof focusLabels)[number][]; strength: number };
+export const autoFocus: SamplingFocus = { mode: "auto", labels: [], strength: 70 };
 export type Preferences = { pinned: string[]; excluded: string[] };
-export type Project = { id: string; name: string; updated: string; folders: string[]; settings: { sampling_date_range?: SamplingDateRange; preferences?: Preferences; suggestions?: Record<string, Media["suggestion"]>; scene_labels?: Record<string, Label[]>; export_settings?: { mode: string; destination: string }; soundtrack_draft?: Music; shot_plan?: ShotPlan } };
+export type Project = { id: string; name: string; updated: string; folders: string[]; settings: { sampling_focus?: SamplingFocus; sampling_date_range?: SamplingDateRange; preferences?: Preferences; suggestions?: Record<string, Media["suggestion"]>; scene_labels?: Record<string, Label[]>; export_settings?: { mode: string; destination: string }; soundtrack_draft?: Music; shot_plan?: ShotPlan } };
 export type Branch = { name: string; path: string; children: Branch[] };
 export type Stamp = { source: string; value: string; utc: string | null; confidence: string };
 export type Media = {
@@ -23,7 +26,7 @@ export type Clip = Ref & {
 };
 export type Film = {
   schema_version: 1; kind: "travel"; project_id: string; folders: string[]; music: Music;
-  duration_ms: number; style: Style; shot_plan?: ShotPlan; clips: Clip[]; snap: boolean; seed: number; omitted_media_ids?: string[];
+  duration_ms: number; style: Style; shot_plan?: ShotPlan; sampling_focus?: SamplingFocus; clips: Clip[]; snap: boolean; seed: number; omitted_media_ids?: string[];
   audio_analysis: { beats: number[]; energy: number[]; tempo: number | null };
   render: { width: number; height: number; fps: number; ambient?: boolean };
 };

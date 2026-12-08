@@ -156,7 +156,55 @@ def analyze_library(store, items, force=False, report=lambda *args: None, *, sta
     return result, errors
 
 
-def select(items, count, policy="film", preferences=None, seed=0):
+FOCUS_MIN_QUALITY = .25
+FOCUS_MIN_EXPOSURE = .25
+FOCUS_STRONG_MATCH = .50
+
+
+def usable_focus(analysis):
+    return analysis["quality"] >= FOCUS_MIN_QUALITY and analysis.get("exposure", 1) >= FOCUS_MIN_EXPOSURE
+
+
+def focus_boost(scores, focus, covered=None):
+    if not focus or not scores:
+        return 0.
+    covered = covered or {}
+    relevance = max(scores.get(label, 0.) * (.82 + .18 / (1 + covered.get(label, 0)))
+                    for label in focus["labels"])
+    return .30 * focus["strength"] / 100 * relevance
+
+
+def focus_candidates(items, focus):
+    results = []
+    for item in items:
+        analysis = item["analysis"]
+        evidence = {entry["frame_ms"]: entry for entry in item.get("focus_samples", [])}
+        if not evidence:
+            results.append(item)
+            continue
+        if item["kind"] == "image":
+            results.append({**item, "focus_scores": evidence[0]["scores"] if usable_focus(analysis) else {}})
+            continue
+        highlights = [{**entry} for entry in analysis["highlights"]]
+        for time, sample in evidence.items():
+            if (not usable_focus(sample["metrics"]) or not focus_boost(sample["scores"], focus) or
+                    any(abs(time - entry["frame_ms"]) <= 700 for entry in highlights)):
+                continue
+            start = max(0, time - 650)
+            end = min(item["duration_ms"], start + 4500)
+            highlights.append({**sample["metrics"], "start_ms": start, "end_ms": end, "frame_ms": time})
+
+        for highlight in highlights:
+            sample = evidence.get(highlight["frame_ms"])
+            highlight["focus_scores"] = sample["scores"] if sample and usable_focus(highlight) else {}
+        highlights.sort(key=lambda entry: entry["quality"] + focus_boost(entry["focus_scores"], focus), reverse=True)
+        best = highlights[0]
+        results.append({**item, "focus_scores": best["focus_scores"],
+                        "analysis": {**analysis, **best, "highlights": highlights}})
+    return results
+
+
+def select(items, count, policy="film", preferences=None, seed=0, focus=None):
     if not items:
         return []
     from .smart import semantic_duplicate
@@ -164,28 +212,31 @@ def select(items, count, policy="film", preferences=None, seed=0):
     preferences = preferences or {}
     pinned = set(preferences.get("pinned", []))
     excluded = set(preferences.get("excluded", []))
+    if focus and not any(focus_boost(item.get("focus_scores"), focus) for item in items if item["id"] not in excluded):
+        focus = None
     count = max(1, count)
     selected = [item for item in items if item["id"] in pinned - excluded]
     groups = defaultdict(list)
     for item in items:
         if item["id"] not in excluded | pinned:
             groups[item["day"], item["event"]].append(item)
+    def priority(item):
+        analysis = item["analysis"]
+        value = analysis["quality"]
+        if policy == "book":
+            value += .17 * analysis["composition"] + .12 * min(1, item["width"] * item["height"] / 8_000_000)
+            value += .25 if item["kind"] == "image" else -.25
+        elif item["kind"] == "video":
+            value += .13
+        if seed:
+            value += np.random.default_rng((int(item["id"][:12], 16) + seed) % (2**63)).uniform(0, .19)
+        return value
+
     for group in groups.values():
-        def priority(item):
-            analysis = item["analysis"]
-            value = analysis["quality"]
-            if policy == "book":
-                value += .17 * analysis["composition"] + .12 * min(1, item["width"] * item["height"] / 8_000_000)
-                value += .25 if item["kind"] == "image" else -.25
-            elif item["kind"] == "video":
-                value += .13
-            if seed:
-                value += np.random.default_rng((int(item["id"][:12], 16) + seed) % (2**63)).uniform(0, .19)
-            return value
         group.sort(key=priority, reverse=True)
     ordered_groups = list(groups.values())
     slots = count - len(selected)
-    if 0 < slots < len(ordered_groups):
+    if not focus and 0 < slots < len(ordered_groups):
         if slots == 1:
             sampled = [len(ordered_groups) // 2]
         else:
@@ -193,8 +244,37 @@ def select(items, count, policy="film", preferences=None, seed=0):
         selected_groups = set(sampled)
         ordered_groups = [ordered_groups[index] for index in sampled] + [
             group for index, group in enumerate(ordered_groups) if index not in selected_groups]
+    covered = defaultdict(int)
+    def note_subjects(item):
+        for label, score in item.get("focus_scores", {}).items():
+            if score >= FOCUS_STRONG_MATCH:
+                covered[label] += 1
+
+    def focused_rounds():
+        base = {item["id"]: priority(item) for group in ordered_groups for item in group}
+
+        def ranked(item):
+            return base[item["id"]] + focus_boost(item.get("focus_scores"), focus, covered)
+
+        for item in selected:
+            note_subjects(item)
+        active = ordered_groups
+        while active and len(selected) < count:
+            contenders = list(active)
+            active = []
+            while contenders and len(selected) < count:
+                leaders = [max(group, key=ranked) for group in contenders]
+                winner = max(range(len(contenders)), key=lambda index: ranked(leaders[index]))
+                group = contenders.pop(winner)
+                item = leaders[winner]
+                group.remove(item)
+                if group:
+                    active.append(group)
+                yield (item,)
+
     deferred = []
-    for round_items in zip_longest(*ordered_groups):
+    rounds = focused_rounds() if focus else zip_longest(*ordered_groups)
+    for round_items in rounds:
         for item in round_items:
             if item is None or len(selected) >= count:
                 continue
@@ -205,6 +285,8 @@ def select(items, count, policy="film", preferences=None, seed=0):
                 deferred.append(item)
             else:
                 selected.append(item)
+                if focus:
+                    note_subjects(item)
     if policy == "film" and len(selected) < count:
         selected.extend(deferred[:count - len(selected)])
     return sorted(selected, key=chronology)

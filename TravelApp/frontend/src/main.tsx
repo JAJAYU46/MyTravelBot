@@ -285,6 +285,7 @@ function App() {
             setMedia(await api<Media[]>(endpoint(project.id, "/media"))); }} />}
         {project && page === "film" && <FilmEditor key={project.id} project={project} rows={media} film={film}
           patch={patchProject} patching={patching} onShotPlan={plan => patchProject({settings: {shot_plan: plan}})}
+          completedGeneration={job?.action === "film" && job.status === "done" ? job.id : undefined}
           onSoundtrack={track => setProject(active => active?.id === project.id ?
             {...active, settings: {...active.settings, soundtrack_draft: track}} : active)}
           change={editChanged} save={save} preview={preview} busy={busy} pick={pick}

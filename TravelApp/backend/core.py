@@ -19,6 +19,23 @@ def config():
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
 
 
+FOCUS_LABELS = ("landscape", "human", "animal", "city", "architecture", "food")
+
+
+def sampling_focus(value=None):
+    if value is None:
+        return {"mode": "auto", "labels": [], "strength": 70}
+    if not isinstance(value, dict) or value.get("mode") not in ("auto", "custom"):
+        raise ValueError("Choose Auto or Custom Sampling Focus.")
+    labels, strength = value.get("labels", []), value.get("strength", 70)
+    if not isinstance(labels, list) or any(label not in FOCUS_LABELS for label in labels):
+        raise ValueError("Choose supported Sampling Focus labels.")
+    if type(strength) is not int or not 0 <= strength <= 100:
+        raise ValueError("Focus Strength must be a whole number from 0 to 100.")
+    labels = [label for label in FOCUS_LABELS if label in labels] if value["mode"] == "custom" else []
+    return {"mode": "custom" if labels else "auto", "labels": labels, "strength": strength}
+
+
 def sampling_date_range(value):
     message = "Enter valid From and To dates in YYYY-MM-DD order to enable date-range sampling."
     if not isinstance(value, dict) or type(value.get("enabled")) is not bool:
@@ -185,6 +202,8 @@ class Store:
                 if settings is not None:
                     if "sampling_date_range" in settings:
                         settings = {**settings, "sampling_date_range": sampling_date_range(settings["sampling_date_range"])}
+                    if "sampling_focus" in settings:
+                        settings = {**settings, "sampling_focus": sampling_focus(settings["sampling_focus"])}
                     project["settings"].update(settings)
                 db.execute("UPDATE projects SET name=?,folders=?,settings=?,updated=CURRENT_TIMESTAMP WHERE id=?",
                            (project["name"], json.dumps(project["folders"]), json.dumps(project["settings"]), project_id))

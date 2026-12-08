@@ -85,6 +85,27 @@ Smart Mode is optional. Install `onnxruntime` into the same Python environment a
 
 To opt in with a known model, download MobileNetV2 and the matching ImageNet class list to `data/models`. Set `smart_model` to `data/models/mobilenetv2-12.onnx` and `smart_labels_file` to `data/models/synset.txt`. These are separate setup downloads. The app reads both files locally. [ONNX Model Zoo MobileNetV2](https://huggingface.co/onnxmodelzoo/mobilenetv2-12) · [ImageNet class list](https://github.com/onnx/models/blob/main/validated/vision/classification/synset.txt)
 
+## Film Sampling Focus
+
+**Auto** retains the original sampler. In **Film editor → Sampling Focus**, select one or more of **Landscape**, **Human**, **Animal**, **City**, **Architecture**, and **Food**. If you are in Fast Mode, use **Switch to Smart Mode** before generating or resampling. Changing the controls saves preferences without starting a job. Portable travel JSON includes the settings when you save or export.
+
+**Focus Strength** defaults to 70. A value of 0 bypasses subject scoring and classification. At 100, a quality-qualified match can add up to 0.30 to its existing candidate score. Matching several selected subjects uses the strongest eligible score, with a small coverage adjustment that favors still-underrepresented subjects. Other eligible shots can fill the timeline when matching footage is scarce. Date range, Pin/Exclude, music timing, and chronological ordering still apply. Custom resampling keeps the existing slot durations and locked clips. Use **Auto generate** to change the trim or request a different exact number of slots. Photobook continues to use its existing sampler.
+
+Custom Focus uses the optional quantized CLIP ViT-B/32 model and its tokenizer. The existing MobileNetV2 configuration still supplies Smart Auto labels and embeddings. Install the optional runtime and save the two model files to the paths below. The app reads them from disk and runs on the CPU.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install "onnxruntime>=1.20,<2" "tokenizers>=0.20,<1"
+New-Item -ItemType Directory -Force data/models
+curl.exe --fail --location --output data/models/focus-clip.onnx https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/model_quantized.onnx
+curl.exe --fail --location --output data/models/focus-tokenizer.json https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/tokenizer.json
+```
+
+Use `focus_model` and `focus_tokenizer` in `config.json` to override these paths. See the [quantized ONNX model files](https://huggingface.co/Xenova/clip-vit-base-patch32/tree/main) and [OpenAI CLIP](https://github.com/openai/CLIP).
+
+Each category has two text prompts describing the subject and a contrasting scene prompt. The classifier measures each category independently with cosine-similarity margins. These are relevance scores, and several can be high for the same photo. Videos reuse existing highlight timestamps and add up to three targeted samples across the source. A selected video match anchors the actual clip window to the classified frame. Short subjects between samples can be missed. Results also depend on framing, image quality, and how the model interprets overlapping subjects.
+
+SQLite caches the six scores per sampled timestamp using the source fingerprint, model and tokenizer digests, prompt definitions, analysis version, and sample schedule. Changing labels or strength can reuse those same scores. Classification stays independent of the per-shot render cache. If Custom Focus fails, the job reports the error and preserves the saved film. Select **Auto** to continue with the original sampler.
+
 ## Architecture and validation
 
 - `backend/media.py` and `backend/core.py` manage source discovery, timestamps, project scope, storage, and migrations.
@@ -92,6 +113,7 @@ To opt in with a known model, download MobileNetV2 and the matching ImageNet cla
 - `backend/studio.py` coordinates portable JSON, relinking, and exports. FastAPI and the background worker expose local operations to the React frontend. `run.py` starts the desktop host.
 - Run `.\.venv\Scripts\python.exe -m pip install pypdf onnx` to install test-only readers and the optional Smart Mode test model builder. Install `onnxruntime` as above to enable the CPU test.
 - Run the automated suite with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` and the timeline allocation tests with `node tests/v8-timeline.cjs`.
+- Run `.\.venv\Scripts\python.exe -m unittest tests.test_v9 -v` for the deterministic V9 tests. For the V9 Chromium workflow, start `.\.venv\Scripts\python.exe -m tests.v6_ui_server --port 8780 --v8`, then run `node tests/v9-ui.cjs` in another terminal. This browser test uses the local CLIP model.
 - For the V8 Chromium workflow, start `.\.venv\Scripts\python.exe -m tests.v6_ui_server --port 8774 --v8`, then run `node tests/v8-ui.cjs` in another terminal.
 - Run `.\.venv\Scripts\python.exe -m tests.e2e_actual` with the supplied travel collection. This writes validation exports and a generated test soundtrack under `output/validation/`. It uses a disposable index and checks that source file paths, sizes, and modification times remain unchanged.
 - Run `node tests/ui-smoke.cjs` against a local server on port 8765 after installing Playwright and Chromium. Override `TRAVELAPP_URL`, `TRAVELAPP_PLAYWRIGHT`, or `TRAVELAPP_CHROME` for local runtime paths. The smoke test uses the supplied Norway subfolder. To check the native window against the same server, run `.\.venv\Scripts\python.exe -m tests.native_smoke`.
