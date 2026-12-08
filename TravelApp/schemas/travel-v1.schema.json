@@ -108,6 +108,15 @@
             "type": "integer",
             "minimum": 0
           },
+          "playback_rate": {
+            "type": "number",
+            "anyOf": [
+              { "minimum": 0.5, "maximum": 4, "multipleOf": 0.25 },
+              { "minimum": 5, "maximum": 10, "multipleOf": 1 }
+            ],
+            "default": 1,
+            "description": "Playback speed for video clips, including legacy quarter steps up to 4x"
+          },
           "fit": {
             "enum": [
               "fit",

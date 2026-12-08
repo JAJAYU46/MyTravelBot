@@ -2,6 +2,8 @@ import unittest
 from unittest.mock import patch
 
 from backend.film import generate_film, validate_film
+from backend.studio import Studio
+from tests import test_media
 
 
 class ShotTargetTests(unittest.TestCase):
@@ -26,6 +28,30 @@ class ShotTargetTests(unittest.TestCase):
             self.assertEqual(sum(clip["duration_ms"] for clip in result["clips"]), 91392)
             self.assertEqual([clip["path"] for clip in result["clips"]], sorted(clip["path"] for clip in result["clips"]))
             self.assertTrue(any(clip["timeline_ms"] in self.features["beats"] for clip in result["clips"]))
+
+    def test_auto_generate_honors_current_pins_over_previous_timeline_removals(self):
+        project_store = test_media.MediaTests()
+        project_store.setUp()
+        self.addCleanup(project_store.doCleanups)
+        store = project_store.store
+        studio = Studio(store)
+        project = store.project()["id"]
+        plan = {"mode": "exact", "target": 13}
+        previous = self.generate(plan)
+        pinned = [item["id"] for item in self.items[:13]]
+        previous["omitted_media_ids"] = [*pinned[5:], self.items[13]["id"]]
+        studio.save(project, previous)
+        store.project(project, settings={"preferences": {"pinned": pinned, "excluded": []}})
+        options = {"music": self.music, "style": "Dynamic", "mode": "fast", "shot_plan": plan}
+        with patch.object(studio, "available", return_value=self.items), \
+             patch.object(studio, "analyzed", return_value=(self.items, [])), \
+             patch("backend.film.music_features", return_value=self.features):
+            resampled = studio.task(project, "film", {**options, "resample": True}, lambda *_: None)["edit"]
+            self.assertTrue(set(pinned[5:]).isdisjoint(clip["media_id"] for clip in resampled["clips"]))
+            fresh = studio.task(project, "film", options, lambda *_: None)["edit"]
+        self.assertEqual([clip["media_id"] for clip in fresh["clips"]], pinned)
+        self.assertEqual(fresh["omitted_media_ids"], [self.items[13]["id"]])
+        self.assertEqual(fresh["duration_ms"], self.music["length_ms"])
 
     def test_approximate_and_locked_feasibility(self):
         for target in (20, 50, 100, 150, 200):

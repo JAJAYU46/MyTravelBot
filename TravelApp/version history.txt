@@ -1,0 +1,79 @@
+TravelApp Version History
+=========================
+
+V1 — Media scanner and timeline
+Scans selected travel folders into a reusable local index. Reads capture times,
+GPS and other metadata, groups media chronologically, and supports timestamp
+corrections. Original files are read-only.
+
+V2 — Media sampling
+Adds quality scoring for photos, representative video highlights, duplicate
+detection, event diversity, and project-level Pin and Exclude preferences.
+
+V3 — Music-first film editing
+Adds soundtrack analysis, trimming, beat-aware cuts, Cinematic, Dynamic and
+Diary styles, and editable timelines. Supports manual clip editing, portable
+travel JSON, source relinking, and MP4 export.
+
+V4 — Optional local AI
+Adds CPU-based Smart Mode with configurable ONNX embeddings and scene labels.
+Semantic similarity helps diversify results and suggest events for undated videos.
+
+V5 — Editable photobooks
+Adds automatic layouts, chapter grouping, photo and video-still placements,
+A4 and A5 sizes, portable book JSON, and editable PowerPoint and PDF exports.
+
+V6 — Editing, color and preview performance
+V6.1 — Adds Media Library playback, keyboard navigation, and on-demand proxies.
+V6.2 — Adds a native music picker and browser soundtrack import.
+V6.3 — Adds a visual media replacement browser with filters and source previews.
+V6.3.2 — Adds individual clip rotation in 90-degree increments.
+V6.4 — Adds source slip editing while keeping timeline slots fixed.
+V6.5 — Investigates color and exposure differences across the existing render paths.
+V6.6 — Standardizes SDR handling and tone-maps supported HDR sources to SDR.
+V6.7 — Adds incremental playback-preview rendering and reusable per-shot artifacts.
+
+V7 — Shot planning, preview quality and photobook controls
+V7.1 — Adds Auto, Exact and Approximate shot counts with beat-aware planning.
+V7.2 — Adds Low Resolution Mode to individual source previews.
+V7.3 — Adds Low Quality timeline previews, later enabled by default in Film Editor.
+V7.4 — Reuses per-shot renders across timeline edits in both preview qualities.
+V7.5 — Adds default Fit or Fill settings for new photobook placements.
+V7.6 — Adds independent photo rotation on photobook pages and in exports.
+V7.7 — Adds a visual photobook replacement browser and video-still selection.
+V7.8 — Adds Lock Video Media to include stills from the edited Film Timeline.
+V7.9 — Adds a remembered Media Library Low Quality default.
+
+V8 — Source controls and timeline refinements
+V8.1 — Smooths and slows Photo Zoom while preserving exact output frame counts.
+V8.2 — Adds inclusive capture-date filtering for film and photobook sampling.
+V8.3 — Adds the shared project Pin and Exclude controls to Film Editor.
+V8.4 — Adds a configurable sidebar logo with a built-in fallback.
+V8.5 — Extends adjacent source footage when a clip is deleted, with an explicit
+       hold when available footage cannot fill the slot.
+
+V9 — AI multi-label sampling focus
+V9.1 — Adds six selectable Film Editor subjects and a saved strength control.
+V9.2 — Adds local CPU CLIP classification and cached, timestamped video evidence.
+V9.3 — Ranks matching photos and video segments while keeping existing quality
+       scoring, chronology, date ranges, and Pin and Exclude preferences.
+V9.4 — Requires an explicit Smart Mode switch for custom focus and reports
+       classification progress, cache reuse, and errors.
+V9.5 — Integrates the settings with portable travel JSON and resampling that
+       preserves locked shots and timeline slots.
+
+V10 — WebM and per-clip playback speed
+Adds .webm video import through the existing scan, analysis, preview and export
+pipeline. Use Scan folders to discover WebM files already in your source folders.
+
+Adds Playback speed to each video clip in Film Editor. Choose 0.5x through 4.0x
+in 0.25x steps. Speed changes keep the clip's timeline slot and soundtrack
+timing. Source-window playback, built previews and final MP4 use the saved rate.
+Only the affected shot video and source-audio cache entries need rebuilding.
+Older projects play at 1x. If there is too little footage, the rendered clip
+holds its final frame for the remainder of the slot.
+
+Adds this detailed history and a brief Version History section to the README.
+
+V10 update — Extends clip playback to 10x. New choices use 0.5x steps through
+4x, then 1x steps through 10x. Existing clips retain saved quarter-step rates.

@@ -1,4 +1,5 @@
 import json
+import math
 import re
 from pathlib import Path
 from threading import RLock
@@ -177,6 +178,9 @@ class Studio:
                 if item["kind"] != "video":
                     raise ValueError("This source no longer contains a video.")
                 start, end = clip["source_in_ms"], min(clip["source_out_ms"], item["duration_ms"])
+                rate = clip.get("playback_rate", 1)
+                if rate != 1:
+                    end = min(end, start + math.ceil(clip["duration_ms"] * rate))
                 if start >= end:
                     raise ValueError("The selected source window is outside the video.")
                 frame = select_locked_still(self.store, item, start, end, lambda: report(index, len(clips), None))
@@ -222,6 +226,12 @@ class Studio:
                 previous = self.load(project, "travel") if (
                     options.get("resample") or plan["mode"] != "auto" or focus or
                     state["settings"].get("sampling_date_range", {}).get("enabled")) else None
+                if previous and not options.get("resample") and previous.get("omitted_media_ids"):
+                    # A fresh generation honors current source pins. Resampling
+                    # still remembers which sources the user removed from this edit.
+                    pinned = set(state["settings"].get("preferences", {}).get("pinned", []))
+                    previous = {**previous, "omitted_media_ids": [
+                        source for source in previous["omitted_media_ids"] if source not in pinned]}
                 preserve_slots = bool(custom and previous and options.get("resample"))
 
             available = self.available(project)

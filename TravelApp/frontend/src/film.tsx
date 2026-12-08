@@ -7,6 +7,8 @@ import type { SourceRange } from "./source-window";
 import { adjustBoundary, api, autoFocus, clock, deleteClip, endpoint, filename, focusLabels, newClip, place, scope, thumbnail } from "./model";
 import type { Clip, Film, Media, Music, Pick, Project, Run, SamplingFocus, ShotPlan, Style } from "./model";
 
+const playbackRates = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 9, 10];
+
 type Props = {
   project: Project; rows: Media[]; film: Film | null; change(film: Film): void; save(film: Film, target?: string): Promise<void>;
   onSoundtrack(track: Music): void;
@@ -160,6 +162,14 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
     edit({ ...film, clips: film.clips.map(clip => clip.id === current.id ? { ...clip, ...patch, locked: true } : clip) });
   }
 
+  function changeSpeed(playback_rate: number) {
+    if (!current || current.kind !== "video" || playback_rate === (current.playback_rate ?? 1)) return;
+    const availableEnd = currentSource?.duration_ms ?? current.source_out_ms;
+    const desiredEnd = current.source_in_ms + Math.ceil(current.duration_ms * playback_rate);
+    const source_out_ms = Math.min(availableEnd, desiredEnd);
+    changeClip({playback_rate, source_out_ms: source_out_ms > current.source_in_ms ? source_out_ms : current.source_out_ms});
+  }
+
   function swap(from: string, to: string) {
     if (!film || from === to) return;
     const clips = [...film.clips];
@@ -181,6 +191,7 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
     const generated = newClip(candidate, duration);
     const incoming = insert ? generated : {...current, media_id: generated.media_id, path: generated.path,
       kind: generated.kind, source_in_ms: generated.source_in_ms, source_out_ms: generated.source_out_ms,
+      playback_rate: generated.kind === "video" ? current.playback_rate : undefined,
       ...range, locked: true};
     if (insert) clips.splice(currentIndex, 1, { ...current, duration_ms: current.duration_ms - duration, locked: true }, incoming);
     else clips[currentIndex] = incoming;
@@ -210,7 +221,7 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
       setFocused(result.focus);
       const notices = [];
       if (result.durationUnknown) notices.push("Source duration could not be verified. The existing source window was kept.");
-      if (result.holdMs) notices.push(`The extended clip has a ${clock(result.holdMs, true)} final-frame hold.`);
+      if (result.holdMs) notices.push(`The extended clip has a ${clock(Math.round(result.holdMs), true)} final-frame hold.`);
       if (result.lockedNeighbors) notices.push("Deletion adjusted an adjacent shot marked Keep this shot when resampling.");
       if (notices.length) alert(notices.join(" "));
     } finally { setDeleting(false); }
@@ -393,7 +404,14 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
           {current.kind === "video" && <><Milliseconds label="Source in (s)" value={current.source_in_ms} max={current.source_out_ms - 1}
             commit={source_in_ms => changeClip({ source_in_ms })}/><Milliseconds label="Source out (s)" value={current.source_out_ms}
             min={current.source_in_ms + 1} max={library.find(row => row.id === current.media_id)?.duration_ms}
-            commit={source_out_ms => changeClip({ source_out_ms })}/></>}
+            commit={source_out_ms => changeClip({ source_out_ms })}/>
+            <label className="field compact"><span>Playback speed</span>
+              <select value={current.playback_rate ?? 1} onChange={event => changeSpeed(+event.target.value)}>
+                {current.playback_rate !== undefined && !playbackRates.includes(current.playback_rate) &&
+                  <option value={current.playback_rate}>{current.playback_rate}×</option>}
+                {playbackRates.map(rate => <option key={rate} value={rate}>{rate}×</option>)}
+              </select>
+            </label></>}
           <label className="field compact"><span>Framing</span><select value={current.fit} onChange={event => changeClip({ fit: event.target.value as Clip["fit"] })}>
             <option value="fit">Fit</option><option value="crop">Crop</option><option value="blur">Blurred background</option></select></label>
           <label className="field compact"><span>Transition</span><select value={current.transition} onChange={event => changeClip({ transition: event.target.value as Clip["transition"] })}>
@@ -407,7 +425,7 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
           open={slipOpen} onToggle={event => setSlipOpen(event.currentTarget.open)}>
           <summary>Slip edit source window</summary>
           {slipOpen && <SourceWindow key={current.id + ":" + current.media_id} project={project.id} row={currentSource}
-            slot={current.duration_ms} range={current} commit={changeClip}/>}
+            slot={current.duration_ms} rate={current.playback_rate} range={current} commit={changeClip}/>}
         </details>}
         <div className="row wrap" aria-label="Clip rotation">
           <button onClick={() => changeClip({rotation_degrees: (((current.rotation_degrees || 0) + 270) % 360) as Clip["rotation_degrees"]})}>Rotate left 90°</button>

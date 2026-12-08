@@ -28,11 +28,13 @@ To customize the sidebar logo, place a PNG, JPG, or WebP in `data/MyIcons/` and 
 
 5. Check **Use Date Range for Sampling**, enter **From** and **To**, then choose **Apply**. Film generation, resampling, and ordinary photobook sampling use these inclusive capture dates, including timestamp corrections. Unknown dates are skipped while the range is active. The gallery and existing edits stay visible. Mandatory stills from **Lock Video Media** remain included, with a warning when they are outside the range. Use **Clear Date Range** to restore unrestricted date sampling.
 
-Photos and videos can share folders. The mandatory extensions match case-insensitively, and media decoding verifies the file type. For known offset times, sort order uses UTC while the display preserves the original timestamp. Offset-free values keep their recorded local clock. Source folders are read-only. The app rejects a source scope that overlaps its generated storage, and the export destination must be outside all registered source folders.
+Photos and videos can share folders. Video inputs include MP4, MOV, and WebM. Choose **Scan folders** to discover WebM videos already in your selected folders. Extensions match case-insensitively, and media decoding verifies the file type. For known offset times, sort order uses UTC while the display preserves the original timestamp. Offset-free values keep their recorded local clock. Source folders are read-only. The app rejects a source scope that overlaps its generated storage, and the export destination must be outside all registered source folders.
 
 ## Music and film
 
 **Photo Zoom** uses a centered, eased 4% zoom at the selected frame rate. Normal preview, Low Quality preview, and final MP4 use the same motion.
+
+**Playback speed** is available for each selected video clip from 0.5× through 4× in 0.5× steps and from 5× through 10× in 1× steps. Previously saved 0.25× steps still play at their saved speed. Changing speed keeps the timeline slot and adjusts Source Out within the available footage. Source-window playback, timeline previews, and final MP4 use the saved speed. The soundtrack timing stays fixed. Diary ambience follows the clip speed and retains its pitch. If footage runs short, the rendered clip holds its final frame.
 
 1. In **Film editor**, enter a music path and choose **Load music**, or use **Browse…**. Use the player or click and drag on the waveform to seek. Drag the trim handles or enter start and end seconds with millisecond precision. The resulting film duration is the difference between those two values.
 2. Choose **Cinematic**, **Dynamic**, or **Diary**, then **Auto generate**. Diary can mix source ambience under the music. The film preserves capture order and distributes shots across events. Cuts are adjusted toward useful onsets within each style’s pacing range.
@@ -125,3 +127,18 @@ See [VALIDATION.md](VALIDATION.md) for recorded results and remaining verificati
 Sparse video analysis can miss a brief highlight between sampled frames. Scenes and motion are heuristics in Fast Mode. Smart Mode quality depends on the model and label set that you install. Cover or spread counts can differ from the requested estimate when protecting event groupings or working with a small selection. Preview uses reduced resolution and on-demand rendering. The desktop editor does not import edits made externally to PPTX. Default PDF fonts suit Latin-script text. For other scripts, configure suitable regular and bold TrueType font files for PDF export.
 
 Future improvements include per-shot preview caching, adaptive scene sampling for long clips, and a travel-specific ONNX model comparison.
+
+## Version History
+
+- V1 — Media Scanning, Capture Timeline
+- V2 — Quality Sampling, Duplicate Detection
+- V3 — Music-First Films, Timeline Editing, MP4 Export
+- V4 — Local AI, Semantic Matching
+- V5 — Editable Photobooks, PowerPoint Export, PDF Export
+- V6 — Source Previews, Soundtrack Picker, Visual Replacement, Clip Rotation, Source Slip, HDR Color, Incremental Previews
+- V7 — Shot Counts, Low Quality, Photo Fitting, Book Rotation, Book Replacement, Video Stills
+- V8 — Smooth Zoom, Date Sampling, Film Preferences, Sidebar Logo, Source Extension
+- V9 — Sampling Focus, Temporal Classification, Locked Resampling
+- V10 — WebM Support, Speed Adjustment, Version History
+
+[Detailed version history](version%20history.txt)

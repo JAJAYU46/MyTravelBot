@@ -12,7 +12,7 @@ from PIL import ExifTags, Image
 
 from .core import canon, command, executable, inside
 
-EXTENSIONS = {".jpg", ".jpeg", ".png", ".mp4", ".mov", ".webp", ".heic"}
+EXTENSIONS = {".jpg", ".jpeg", ".png", ".mp4", ".mov", ".webm", ".webp", ".heic"}
 METADATA_VERSION = 2
 EXIF_DATE = re.compile(r"^(\d{4}):(\d\d):(\d\d)[ T]")
 

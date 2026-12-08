@@ -37,7 +37,7 @@ export function ReplaceMedia(props: CandidateDialog) {
   const time = candidate ? frameFor(candidate) : 0;
   const largeStill = placement && candidate ? bookStill(project, candidate.id, time, 0, true) : "";
   const range = clip && candidate?.kind === "video" && candidate.duration_ms ?
-    ranges[candidate.id] || sourceRange(candidate.id === clip.media_id ? clip.source_in_ms : 0, candidate.duration_ms, clip.duration_ms) : undefined;
+    ranges[candidate.id] || sourceRange(candidate.id === clip.media_id ? clip.source_in_ms : 0, candidate.duration_ms, Math.ceil(clip.duration_ms * (clip.playback_rate ?? 1))) : undefined;
   const move = (step: number) => {
     const next = candidates[index + step];
     if (next) setId(next.id);
@@ -81,7 +81,7 @@ export function ReplaceMedia(props: CandidateDialog) {
               }
             }} onKeyDown={event => {if (event.key === "Enter") event.currentTarget.blur();}}/>
           <small>Selected frame {clock(time, true)} · Source {clock(candidate.duration_ms || 0, true)}</small></label>}
-      </> : range && clip ? <SourceWindow key={candidate.id} project={project} row={candidate} slot={clip.duration_ms} range={range}
+      </> : range && clip ? <SourceWindow key={candidate.id} project={project} row={candidate} slot={clip.duration_ms} rate={clip.playback_rate} range={range}
         commit={value => setRanges(previous => ({...previous, [candidate.id]: value}))}/> :
         <MediaPreview key={candidate.id} project={project} row={candidate}/>}
       <MediaNavigation index={index} count={candidates.length} move={move}/>

@@ -382,6 +382,11 @@ def validate_film(film):
             raise ValueError("Invalid title or transition.")
         if type(clip.get("duration_ms")) is not int or clip["duration_ms"] < math.ceil(1000 / fps):
             raise ValueError("A clip must last at least one output frame.")
+        if "playback_rate" in clip:
+            rate = clip["playback_rate"]
+            if (clip["kind"] != "video" or type(rate) not in (int, float) or
+                    not (0.5 <= rate <= 4 and rate * 4 % 1 == 0 or 5 <= rate <= 10 and rate % 1 == 0)):
+                raise ValueError("Video playback speed must be 0.5×–4× (including saved 0.25× steps) or 5×–10× in whole steps.")
         if clip["kind"] == "video":
             if any(type(clip.get(key)) is not int for key in ("source_in_ms", "source_out_ms")) or not (
                     0 <= clip["source_in_ms"] < clip["source_out_ms"]):
@@ -532,8 +537,11 @@ def preview_plan(film, low=False):
                         font_version if title else None, Image.__version__ if image else None)
         if animated_photo:
             video_inputs += ("zoompan-supersampled-v3",)
-        video_key = cache_key(video_inputs)
-        ambient_key = cache_key((PREVIEW_RENDER_VERSION, tools, source, source_window, frames, fps))
+        rate = 1 if image else clip.get("playback_rate", 1)
+        timing = ("playback-rate-v1", rate) if rate != 1 else ()
+        video_key = cache_key(video_inputs + timing)
+        audio_clock = ("webm-audio-clock-v1",) if not image and Path(clip["path"]).suffix.lower() == ".webm" else ()
+        ambient_key = cache_key((PREVIEW_RENDER_VERSION, tools, source, source_window, frames, fps) + timing + audio_clock)
         shots.append((video_key, ambient_key if settings.get("ambient") else None))
     music = film["music"]
     key = cache_key((pipeline, shots, stamps[music["path"]], trim_range(music)))[:24]
@@ -650,7 +658,14 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
             # filter can round its end timestamp down and discard the last frame.
             temporal = "setpts=PTS-STARTPTS" if animated_photo else f"fps={fps},setpts=PTS-STARTPTS"
             if not image:
-                temporal += f",trim=duration={max(1 / fps, available):.6f},tpad=stop_mode=clone:stop_duration={seconds:.6f}"
+                rate = clip.get("playback_rate", 1)
+                if rate == 1:
+                    temporal += f",trim=duration={max(1 / fps, available):.6f},tpad=stop_mode=clone:stop_duration={seconds:.6f}"
+                else:
+                    # Trim in source time, then use a fine time base before retiming.
+                    # Pad before FPS conversion so a very short sped-up shot still emits a frame.
+                    temporal = (f"settb=AVTB,setpts=PTS-STARTPTS,trim=duration={available * rate:.6f},"
+                                f"setpts=PTS/{rate},tpad=stop_mode=clone:stop_duration={seconds + 1:.6f},fps={fps}")
             rotation = ROTATION_FILTERS[clip.get("rotation_degrees", 0)]
             filters = f"[0:v]{normalization},{rotation}{effect},{temporal},format=yuv420p"
             if clip["transition"] == "soft" and frames >= 7:
@@ -667,7 +682,22 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
             has_audio = not image and any(stream["codec_type"] == "audio" for stream in source_info(source)["streams"])
             sound_input = (["-ss", f"{clip['source_in_ms'] / 1000:.3f}", "-i", str(source)] if has_audio
                            else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
-            sound_filter = f"atrim=duration={available:.6f},apad" if has_audio else "anull"
+            sound_filter = "anull"
+            if has_audio:
+                rate = clip.get("playback_rate", 1)
+                sound_filter = f"atrim=duration={available * rate:.6f}"
+                if rate != 1:
+                    # Chaining atempo factors at or below 2 keeps pitch without skipping samples.
+                    tempo = []
+                    while rate > 2:
+                        tempo.append("atempo=2")
+                        rate /= 2
+                    tempo.append(f"atempo={rate}")
+                    sound_filter += f",asetpts=N/SR/TB,{','.join(tempo)},atrim=duration={available:.6f}"
+                if rate != 1 or source.suffix.lower() == ".webm":
+                    # Opus can begin with a nonzero timestamp after its encoder delay.
+                    sound_filter += ",asetpts=N/SR/TB"
+                sound_filter += ",apad"
             ffmpeg([*sound_input, "-vn", "-af", sound_filter, "-t", f"{seconds:.6f}", "-ar", "48000", "-ac", "2",
                     "-c:a", "pcm_s16le", str(ambient)], check)
 
@@ -685,7 +715,8 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
             if source_stamp is not None and fingerprint(source) != source_stamp:
                 raise ValueError("A source changed during rendering. Build the preview again.")
             image = clip["kind"] == "image"
-            available = 0 if image else min(seconds, (clip["source_out_ms"] - clip["source_in_ms"]) / 1000)
+            rate = clip.get("playback_rate", 1)
+            available = 0 if image else min(seconds, (clip["source_out_ms"] - clip["source_in_ms"]) / (1000 * rate))
             chunk = folder / f"shot-{index:06d}.mp4"
             cached_video = cache.shots / (shot_keys[index][0] + ".mp4") if cache is not None else None
             if cached_video is not None and cache.valid(cached_video, check):

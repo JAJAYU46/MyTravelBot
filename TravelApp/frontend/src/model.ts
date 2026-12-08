@@ -21,7 +21,7 @@ export type Music = { path: string; display_name?: string; length_ms: number; st
 export type ShotPlan = { mode: "auto" | "exact" | "approximate"; target?: number };
 export type Style = "Cinematic" | "Dynamic" | "Diary";
 export type Clip = Ref & {
-  id: string; duration_ms: number; timeline_ms: number; source_in_ms: number; source_out_ms: number;
+  id: string; duration_ms: number; timeline_ms: number; source_in_ms: number; source_out_ms: number; playback_rate?: number;
   fit: "fit" | "crop" | "blur"; transition: "cut" | "soft"; title: string; rotation_degrees?: 0 | 90 | 180 | 270; motion?: boolean; locked?: boolean;
 };
 export type Film = {
@@ -130,14 +130,16 @@ export function deleteClip(film: Film, index: number, durations: ReadonlyMap<str
     }
     const total = durations.get(clip.media_id) || 0;
     if (total <= clip.source_in_ms) continue;
-    const additional = Math.min(remaining, Math.max(0, total - clip.duration_ms));
+    const rate = clip.playback_rate ?? 1;
+    const additional = Math.min(remaining, Math.max(0, Math.floor(total / rate) - clip.duration_ms));
     if (!additional && neighbor !== primary) continue;
     const duration = clip.duration_ms + additional;
     let start = clip.source_in_ms;
     let end = Math.min(clip.source_out_ms, total);
-    if (neighbor === index) start = Math.max(0, start - additional);
-    end = Math.min(total, Math.max(end, start + duration));
-    start = Math.max(0, Math.min(start, end - duration));
+    const sourceLength = Math.ceil(duration * rate);
+    if (neighbor === index) start = Math.max(0, start - Math.ceil(additional * rate));
+    end = Math.min(total, Math.max(end, start + sourceLength));
+    start = Math.max(0, Math.min(start, end - sourceLength));
     if (additional || start !== clip.source_in_ms || end !== clip.source_out_ms) {
       clips[neighbor] = { ...clip, source_in_ms: start, source_out_ms: end, duration_ms: duration, locked: true };
     }
@@ -152,7 +154,8 @@ export function deleteClip(film: Film, index: number, durations: ReadonlyMap<str
   const original = film.clips[primary < index ? primary : primary + 1];
   const total = durations.get(recipient.media_id);
   const holdMs = recipient !== original && recipient.kind === "video" ? Math.max(0,
-    recipient.duration_ms - Math.max(0, Math.min(recipient.source_out_ms, total ?? recipient.source_out_ms) - recipient.source_in_ms)) : 0;
+    recipient.duration_ms - Math.max(0, Math.min(recipient.source_out_ms, total ?? recipient.source_out_ms) - recipient.source_in_ms) /
+      (recipient.playback_rate ?? 1)) : 0;
   return {
     film: { ...film, clips: place(clips), omitted_media_ids: [...new Set([...(film.omitted_media_ids || []), removed.media_id])] },
     focus: recipient.id,

@@ -5,12 +5,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 from PIL import Image
 
 from backend import film
 from backend.core import command, executable
 from backend.jobs import Cancelled
-from backend.media import probe
+from backend.media import media_rows, probe, scan
+from backend.previews import source_preview
+from backend.sampling import analyze_library, open_frame
 from backend.preview_cache import PreviewCache
 from backend.studio import Studio
 from tests import test_media
@@ -51,6 +54,64 @@ class IncrementalPreviewTests(unittest.TestCase):
     def decode_hashes(self, path):
         return command([executable("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:v:0",
                         "-map", "0:a:0", "-threads", "1", "-f", "framemd5", "-"])
+
+    def test_webm_playback_rates_preserve_slots_and_cache_other_shots(self):
+        self.fixture()
+        source = self.source / "colors.WEBM"
+        ffmpeg = executable("ffmpeg")
+        command([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=red:s=160x90:r=24:d=0.8",
+                 "-f", "lavfi", "-i", "color=green:s=160x90:r=24:d=2",
+                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+                 "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-map", "2:a",
+                 "-shortest", "-c:v", "libvpx-vp9", "-threads", "2", "-c:a", "libopus", "-f", "webm", str(source)])
+        original = source.read_bytes(), source.stat().st_mtime_ns
+        scan(self.store, self.project)
+        row = next(row for row in media_rows(self.store, self.project) if Path(row["path"]) == source)
+        self.assertEqual((row["kind"], row["codec"], row["has_audio"]), ("video", "vp9", True))
+        self.assertEqual(analyze_library(self.store, [row])[1], [])
+        for low in (False, True):
+            proxy, mime = source_preview(self.store, row, low=low)
+            self.assertEqual(mime, "video/mp4")
+            self.assertEqual(source_preview(self.store, row, low=low)[0], proxy)
+        silence = self.store.data / "silence.wav"
+        command([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "3", str(silence)])
+        self.edit["music"] = {**film.audio_info(silence), "start_ms": 0, "end_ms": 1750}
+        self.edit["clips"] = [*self.edit["clips"][:1], film.make_clip(row, 1000)]
+        shot = self.edit["clips"][1]
+        shot.update(fit="fit", source_out_ms=2400)
+        self.edit["render"].update(width=320, height=180)
+        baseline, _ = self.build(0, 2)
+        shot["playback_rate"] = 1.0
+        self.assertEqual(self.build(0, 0, full=True)[0], baseline)
+        for rate, expected_channel in ((0.5, 0), (4, 1), (10, 1)):
+            with self.subTest(rate=rate):
+                shot["playback_rate"] = rate
+                path, stats = self.build(1, 1)
+                self.assertEqual((stats["reused_ambient"], stats["rendered_ambient"]), (1, 1))
+                view = open_frame(path, "video", 900 if rate == 10 else 1150)
+                rgb = view.getpixel((view.width // 2, view.height // 2))
+                self.assertEqual(max(range(3), key=lambda index: rgb[index]), expected_channel)
+        self.assertEqual(self.studio.load(self.project, "travel")["clips"][1]["playback_rate"], 10)
+        low = self.studio.task(self.project, "preview", {"low_quality": True}, lambda *_: None)
+        self.assertEqual(low["preview_cache"]["rendered_shots"], 2)
+        export = self.store.output / "final.mp4"
+        film.render_film(self.edit, export, self.store.cache)
+        data = probe(export)
+        track = next(item for item in data["streams"] if item["codec_type"] == "video")
+        self.assertEqual(int(track["nb_frames"]), 42)
+        self.assertAlmostEqual(float(data["format"]["duration"]), 1.75, delta=.04)
+        samples = command([ffmpeg, "-v", "error", "-ss", "0.79", "-i", str(export),
+                           "-vn", "-t", "0.13", "-ar", "48000", "-ac", "1", "-f", "f32le", "pipe:1"])
+        samples = np.frombuffer(samples, dtype=np.float32)
+        frequency = np.argmax(np.abs(np.fft.rfft(samples))) * 48000 / len(samples)
+        self.assertTrue(430 <= frequency <= 450)
+        self.assertEqual(original, (source.read_bytes(), source.stat().st_mtime_ns))
+        shot["playback_rate"] = 1.25
+        film.validate_film(self.edit)
+        for invalid in (0.49, 1.2, 4.25, 4.5, 5.5, 10.5, True, "2", float("nan")):
+            shot["playback_rate"] = invalid
+            with self.assertRaisesRegex(ValueError, "playback speed"):
+                film.validate_film(self.edit)
 
     def test_selective_invalidation_and_audio_equivalence(self):
         self.fixture()
