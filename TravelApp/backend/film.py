@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw, ImageFont
 from .colors import COLOR_VERSION, FRAME_TAGS, OUTPUT_TAGS, display_photo, photo_normalization, video_color, video_normalization, video_track
 from .core import canon, command, executable, sampling_focus
 from .media import chronology, duration_of, probe
+from .overlays import ordered_overlays, overlay_font, overlay_frames, raster_overlay, read_asset, retimed_overlays, validate_overlays
 from .sampling import FOCUS_STRONG_MATCH, focus_boost, select, usable_focus
 from .preview_cache import PreviewCache, preview_lock
 
@@ -149,7 +150,10 @@ def change_audio(film, music, report=lambda *_: None):
     cuts.append(duration)
     retimed = [{**clip, "duration_ms": cuts[index + 1] - cuts[index]} for index, clip in enumerate(clips)]
     positions(retimed)
-    return {**film, "clips": retimed, "music": music, "duration_ms": duration, "audio_analysis": features}
+    result = {**film, "clips": retimed, "music": music, "duration_ms": duration, "audio_analysis": features}
+    if "overlays" in film:
+        result["overlays"] = retimed_overlays(film, duration)
+    return result
 
 
 SHOT_TARGETS = (20, 50, 100, 150, 200)
@@ -415,6 +419,8 @@ def validate_film(film):
             raise ValueError("Invalid clip media type or framing.")
         if clip.get("transition") not in ("cut", "soft") or not isinstance(clip.get("title", ""), str) or len(clip.get("title", "")) > 512:
             raise ValueError("Invalid title or transition.")
+        if type(clip.get("title_full_clip", False)) is not bool:
+            raise ValueError("Full clip caption must be a boolean.")
         if type(clip.get("duration_ms")) is not int or clip["duration_ms"] < math.ceil(1000 / fps):
             raise ValueError("A clip must last at least one output frame.")
         if "playback_rate" in clip:
@@ -429,6 +435,8 @@ def validate_film(film):
     if positions(film["clips"]) != end - start:
         raise ValueError("The visual timeline must exactly fill the trimmed music range.")
     film["duration_ms"] = end - start
+    if "overlays" in film:
+        validate_overlays(film["overlays"], film["duration_ms"])
     return film
 
 
@@ -540,7 +548,7 @@ def cache_key(values):
     return hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
 
 
-def preview_plan(film, low=False):
+def preview_plan(film, low=False, asset_root=None):
     validate_film(film)
     settings = film["render"]
     width, height = render_dimensions(settings, True, low)
@@ -570,6 +578,8 @@ def preview_plan(film, low=False):
                         clip["fit"], clip.get("rotation_degrees", 0), animated_photo,
                         clip["transition"] == "soft" and frames >= 7, bool(title), " ".join(title.split()),
                         font_version if title else None, Image.__version__ if image else None)
+        if title and clip.get("title_full_clip"):
+            video_inputs += ("full-clip-caption",)
         if animated_photo:
             video_inputs += ("zoompan-supersampled-v3",)
         rate = 1 if image else clip.get("playback_rate", 1)
@@ -579,15 +589,25 @@ def preview_plan(film, low=False):
         ambient_key = cache_key((PREVIEW_RENDER_VERSION, tools, source, source_window, frames, fps) + timing + audio_clock)
         shots.append((video_key, ambient_key if settings.get("ambient") else None))
     music = film["music"]
-    key = cache_key((pipeline, shots, stamps[music["path"]], trim_range(music)))[:24]
+    plan = (pipeline, shots, stamps[music["path"]], trim_range(music))
+    visible = [item for item in ordered_overlays(film) if item["visible"]]
+    if visible:
+        overlay_dependencies = []
+        for item in visible:
+            path = read_asset(asset_root, item["asset"]) if item["type"] == "image" else overlay_font(item)[0]
+            stamp = fingerprint(path)
+            stamps[str(path)] = stamp
+            overlay_dependencies.append((sorted(item.items()), stamp))
+        plan += ("overlay-raster-v1", Image.__version__, settings["width"], settings["height"], overlay_dependencies)
+    key = cache_key(plan)[:24]
     return key, shots, stamps
 
 
-def build_playback_preview(film, root, report, low=False):
+def build_playback_preview(film, root, report, low=False, asset_root=None):
     checkpoint = lambda: report(0, 1, None)
     cache = PreviewCache(root)
     with preview_lock(root, checkpoint):
-        key, shots, stamps = preview_plan(film, low)
+        key, shots, stamps = preview_plan(film, low, asset_root)
         target = cache.previews / f"{key}.mp4"
         try:
             if cache.valid(target, checkpoint):
@@ -597,7 +617,7 @@ def build_playback_preview(film, root, report, low=False):
                 with tempfile.TemporaryDirectory(dir=root) as temporary:
                     scratch = Path(temporary) / "preview.mp4"
                     render_film(film, scratch, root, report, preview=True, cache=cache, shot_keys=shots,
-                                source_stamps=stamps, low=low)
+                                source_stamps=stamps, low=low, asset_root=asset_root)
                     if any(fingerprint(path) != stamp for path, stamp in stamps.items()):
                         raise ValueError("A source changed during rendering. Build the preview again.")
                     fps = film["render"]["fps"]
@@ -644,7 +664,37 @@ def write_concat(path, names, durations=None):
     path.write_text(body, encoding="ascii")
 
 
-def render_film(film, target, work_root, report=lambda *args: None, preview=False, *, cache=None, shot_keys=None, source_stamps=None, low=False):
+def overlay_composition(items, folder, settings, dimensions, first_input, asset_root, checkpoint):
+    width, height = dimensions
+    fps = settings["fps"]
+    graph = [f"[0:v]settb=1/{fps},setpts=N,format=yuv444p[base]"]
+    last = "base"
+    inputs = []
+    for index, item in enumerate(items):
+        checkpoint()
+        start, end = overlay_frames(item, fps)
+        if end <= start:
+            continue
+        raster_width = max(1, round(item["width"] * width))
+        raster_height = max(1, round(item["height"] * height))
+        size = (raster_width, raster_height)
+        canvas = raster_overlay(item, settings["width"] / settings["height"], asset_root)
+        path = folder / f"overlay-{index}.png"
+        (canvas if canvas.size == size else canvas.resize(size, Image.Resampling.LANCZOS)).save(path)
+        input_index = first_input + len(inputs) // 2
+        inputs += ["-i", str(path)]
+        x, y = min(width - raster_width, round(item["x"] * width)), min(height - raster_height, round(item["y"] * height))
+        # Evaluate half a frame either side of the cut to avoid time base rounding.
+        enable = f"gte(t,{(start - .5) / fps:.9f})*lt(t,{(end - .5) / fps:.9f})"
+        graph.append(f"[{input_index}:v]scale=in_range=full:out_range=limited:out_color_matrix=bt709,"
+                     f"format=yuva444p[layer{index}]")
+        graph.append(f"[{last}][layer{index}]overlay=x={x}:y={y}:format=yuv444:enable='{enable}'[composite{index}]")
+        last = f"composite{index}"
+    graph.append(f"[{last}]format=yuv420p,{FRAME_TAGS}[composited]")
+    return ";".join(graph), inputs
+
+
+def render_film(film, target, work_root, report=lambda *args: None, preview=False, *, cache=None, shot_keys=None, source_stamps=None, low=False, asset_root=None):
     if cache is not None and not preview:
         raise ValueError("The shot cache is for playback previews only.")
     validate_film(film)
@@ -709,7 +759,9 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
                 caption = folder / "title.png"
                 caption_image(caption, clip["title"], width, height)
                 args += ["-i", str(caption)]
-                filters += "[shot];[shot][1:v]overlay=0:0:enable='lt(t,3.5)'"
+                filters += "[shot];[shot][1:v]overlay=0:0"
+                if not clip.get("title_full_clip"):
+                    filters += ":enable='lt(t,3.5)'"
             ffmpeg([*args, "-filter_complex", filters + "," + FRAME_TAGS + "[v]", "-map", "[v]", "-an", "-frames:v", str(frames),
                     *prefix, str(chunk)], check)
 
@@ -790,22 +842,39 @@ def render_film(film, target, work_root, report=lambda *args: None, preview=Fals
                 ambient_chunks.append(ambient.name)
         report(len(clips), len(clips) + 1, "Muxing the selected music")
         manifest = folder / "video.txt"
-        write_concat(manifest, chunks, frame_durations if preview else None)
+        visible = [item for item in ordered_overlays(film) if item["visible"]]
+        write_concat(manifest, chunks, frame_durations if preview or visible else None)
         duration = (end - start) / 1000
         fade = min(.45, duration / 4)
         music_filter = f"afade=t=in:d={fade:.4f},afade=t=out:st={duration - fade:.4f}:d={fade:.4f}"
         args = ["-f", "concat", "-safe", "1", "-i", str(manifest), "-ss", f"{start / 1000:.3f}",
                 "-i", film["music"]["path"]]
-        maps = ["-map", "0:v:0", "-map", "1:a:0", "-af", music_filter]
+        graphs = []
+        video_map, audio_map = "0:v:0", "1:a:0"
+        video_encoder = ["-c:v", "copy"]
+        first_overlay_input = 2
         if ambient_chunks:
             sounds = folder / "ambient.txt"
-            write_concat(sounds, ambient_chunks, frame_durations if preview else None)
+            write_concat(sounds, ambient_chunks, frame_durations if preview or visible else None)
             args += ["-f", "concat", "-safe", "1", "-i", str(sounds)]
-            maps = ["-map", "0:v:0", "-map", "[mix]", "-filter_complex",
-                    f"[1:a:0]{music_filter}[music];[2:a:0]volume=0.20[ambient];"
-                    "[music][ambient]amix=inputs=2:duration=first:normalize=0[mix]"]
+            first_overlay_input += 1
+            audio_map = "[mix]"
+            graphs.append(f"[1:a:0]{music_filter}[music];[2:a:0]volume=0.20[ambient];"
+                          "[music][ambient]amix=inputs=2:duration=first:normalize=0[mix]")
+        if visible:
+            report(len(clips), len(clips) + 1, "Compositing timeline overlays")
+            video_graph, overlay_args = overlay_composition(visible, folder, settings, (width, height), first_overlay_input, asset_root,
+                                                           lambda: report(len(clips), len(clips) + 1, None))
+            graphs.append(video_graph)
+            args += overlay_args
+            video_map, video_encoder = "[composited]", prefix
+        maps = ["-map", video_map, "-map", audio_map]
+        if graphs:
+            maps += ["-filter_complex", ";".join(graphs)]
+        if not ambient_chunks:
+            maps += ["-af", music_filter]
         result = folder / "complete.mp4"
-        ffmpeg([*args, *maps, "-t", f"{duration:.3f}", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+        ffmpeg([*args, *maps, "-t", f"{duration:.3f}", *video_encoder, "-c:a", "aac", "-b:a", "192k",
                 "-movflags", "+faststart", str(result)], lambda: report(len(clips), len(clips) + 1, None))
         target.parent.mkdir(parents=True, exist_ok=True)
         staged = target.with_name(f".{target.name}.{uuid4().hex}.tmp")

@@ -10,6 +10,7 @@ from .core import atomic_json, canon, inside, sampling_date_range, sampling_focu
 from .film import (build_playback_preview, change_audio, film_preferences, focus_warnings, generate_film,
                    render_film, resample_focused_film, shot_plan, trim_range, validate_film)
 from .media import inspect, media_rows, scan, timestamp
+from .overlays import ASSET_FOLDER, retimed_overlays, transfer_assets
 from .sampling import analyze_library, focus_candidates
 from .previews import indexed_source, source_preview
 from .smart import classify_focus, enhance
@@ -56,6 +57,8 @@ class Studio:
                 raise ValueError(f"Use the .{edit['kind']}.json extension.")
             if external and external.exists():
                 raise ValueError("A file already exists at this destination. Use a new name for Save As.")
+            if edit["kind"] == "travel" and external:
+                transfer_assets(edit, self.store.data / ASSET_FOLDER, external.parent / ASSET_FOLDER, protect=self.store.protect)
             if edit["kind"] == "travel":
                 settings = {"music_path": edit["music"]["path"]}
                 if "shot_plan" in edit:
@@ -82,6 +85,8 @@ class Studio:
         path = Path(path)
         with path.open(encoding="utf-8-sig") as file:
             edit = validate_edit(json.load(file))
+        if edit["kind"] == "travel":
+            transfer_assets(edit, path.parent / ASSET_FOLDER, self.store.data / ASSET_FOLDER, recovering=True)
         paths = [str(Path(ref["path"]).expanduser().resolve().parent) for ref in references(edit)]
         folders = self.store.source_folders([*edit["folders"], *paths])
         keys = ("sampling_date_range", "sampling_focus") if edit["kind"] == "travel" else ("sampling_date_range",)
@@ -300,6 +305,9 @@ class Studio:
                 if focus:
                     result["focus_analysis"] = focus_stats
                     result["warnings"] = focus_warnings(items, generated["clips"], focus) + warnings
+                old_edit = previous or self.load(project, "travel")
+                if old_edit and "overlays" in old_edit:
+                    generated["overlays"] = retimed_overlays(old_edit, generated["duration_ms"])
                 result["edit"] = self.save(project, generated)
             if action == "book":
                 settings = options["settings"]
@@ -317,7 +325,7 @@ class Studio:
             return {"edit": self.save(project, edit, sync_soundtrack=True)}
         if action == "preview":
             return build_playback_preview(self.necessary(project, "travel"), store.cache, report,
-                                          low=options.get("low_quality") is True)
+                                          low=options.get("low_quality") is True, asset_root=store.data / ASSET_FOLDER)
         if action != "export":
             raise ValueError("Unknown processing action.")
         mode = options.get("mode", "combined")
@@ -341,13 +349,15 @@ class Studio:
         for kind, edit in (("travel", film), ("book", book)):
             if edit:
                 path = folder / f"{name}.{kind}.json"
+                if kind == "travel":
+                    transfer_assets(edit, store.data / ASSET_FOLDER, folder / ASSET_FOLDER, protect=store.protect)
                 atomic_json(path, self.copy_sampling_settings(dict(edit), state))
                 record(f"{kind}.json", path)
         for index, kind in enumerate(formats):
             def stage(current, total, message):
                 report(index * 100 + min(100, round(100 * current / max(1, total))), len(formats) * 100, message)
             if kind == "mp4":
-                path = render_film(film, folder / f"{name}.mp4", store.cache, stage)
+                path = render_film(film, folder / f"{name}.mp4", store.cache, stage, asset_root=store.data / ASSET_FOLDER)
             else:
                 path = export_book(book, kind, folder / f"{name}.book.{kind}", stage)
             record(kind, path)

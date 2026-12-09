@@ -2,6 +2,24 @@
 
 Validated on Windows on 2026-11-29 using Python 3.12, Node.js 22, PyAV, and FFmpeg. The React and TypeScript production build succeeded. The optional stand-alone ffprobe, ExifTool, and LibreOffice commands were absent from PATH. The verified metadata path used PyAV, and the PDF was generated directly with ReportLab.
 
+## V12 overlay verification
+
+The Windows fixture contains three shots, including a video cut under overlapping Traditional Chinese and English text and a transparent PNG. Decoded checks verify overlay start and exclusive end frames, continuity across a cut, and equivalent placement in 160×90 preview, 640×360 preview, and 1920×1080 final output. The test also checks PNG/JPEG/WebP decoding, independent opacity, source file fingerprints, Save As with companion assets, duplication, reopening in another workspace, and soundtrack retiming.
+
+| Preview operation | Fixture time | Visual shots rendered | Visual shots reused |
+| --- | ---: | ---: | ---: |
+| Normal, cold with overlaps | 2.624 s | 3 | 0 |
+| Normal, complete cache hit | 0.410 s | 0 | 0 |
+| Normal, text-only change | 2.742 s | 0 | 3 |
+| Normal, image-position change | 1.698 s | 0 | 3 |
+| Low Quality, cold with overlaps | 1.662 s | 3 | 0 |
+
+This is one short CPU fixture run. Overlay changes still re-encode the composed video. Wall time depends on machine load and encoding, including when all base shots are already cached.
+
+The full Python regression run passed 42 tests, including the V12 fixture. The V12 tests were rerun after the final raster changes. Chromium verified canvas dragging and resizing, beat snapping, layer order, undo/redo, continuous previous-version playback, and save/reopen using intercepted HTTP responses. The TypeScript build and timeline geometry regression also passed.
+
+Run `python -m unittest tests.test_overlays -v` for the FFmpeg integration checks. Run `node tests/v12-ui.cjs` with Playwright and Chrome installed for the UI fixture. It runs against the built frontend with intercepted HTTP responses. Set `TRAVELAPP_PLAYWRIGHT`, `TRAVELAPP_CHROME`, or `TRAVELAPP_PYTHON` to override the local tools.
+
 ## Milestones
 
 | Milestone | Verified result |

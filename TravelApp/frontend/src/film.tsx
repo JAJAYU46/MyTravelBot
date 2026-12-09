@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./icons";
+import { OverlayCanvas, OverlayControls, OverlayTracks, useOverlayEditor } from "./overlays";
 import { SourcePreferences } from "./source-preferences";
 import { ReplaceMedia } from "./replace-media";
 import { SourceWindow } from "./source-window";
@@ -116,6 +117,8 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
   const [audioPosition, setAudioPosition] = useState(0);
   const [lowQuality, setLowQuality] = useState(true);
   const [playhead, setPlayhead] = useState(0);
+  const [overlayMode, setOverlayMode] = useState(false);
+  useEffect(() => setOverlayMode(false), [preview]);
   const [focused, setFocused] = useState("");
   const [source, setSource] = useState("");
   const [replaceOpen, setReplaceOpen] = useState(false);
@@ -159,7 +162,8 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
   const lockedUI = busy || deleting || restoringAudio;
   const changedSoundtrack = !!film && !!music && (music.path !== film.music.path ||
     music.start_ms !== film.music.start_ms || music.end_ms !== film.music.end_ms);
-  const viewerDuration = previewDuration ?? film?.duration_ms ?? 0;
+  const canvasActive = !!film && (!preview || overlayMode);
+  const viewerDuration = (canvasActive ? film?.duration_ms : previewDuration ?? film?.duration_ms) ?? 0;
   const activeFilm = useRef(film);
   useEffect(() => {
     activeFilm.current = film;
@@ -302,9 +306,9 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
   }
 
   function seek(ms: number) {
-    const position = preview ? Math.min(ms, viewerDuration) : ms;
+    const position = Math.min(ms, viewerDuration);
     setPlayhead(position);
-    if (video.current) video.current.currentTime = position / 1000;
+    if (video.current && !canvasActive) video.current.currentTime = position / 1000;
   }
 
   async function loadMusic(selection: string | File) {
@@ -370,6 +374,24 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
     if (!music || focusNeedsSmart || patching) return;
     await run("film", { music, style, mode, resample, shot_plan: plan, ambient: style === "Diary" && ambient });
   }
+
+  const overlays = useOverlayEditor(film, project.id, playhead, edit, action, alert);
+  const overlayDisabled = lockedUI || overlays.uploading;
+
+  function openOverlayCanvas(time: number) {
+    video.current?.pause();
+    setOverlayMode(true);
+    setPlayhead(time);
+  }
+
+  function showOverlayPlayback() {
+    setOverlayMode(false);
+    if (video.current) video.current.currentTime = Math.min(playhead, previewDuration ?? viewerDuration) / 1000;
+  }
+
+  const displayTime = display?.kind === "video" && canvasActive && !!overlays.items.length ? Math.min(display.source_out_ms - 1,
+    display.source_in_ms + Math.max(0, Math.round((playhead - display.timeline_ms) * (display.playback_rate ?? 1)))) :
+    display?.source_in_ms ?? 0;
 
   return <div className="editor-stack">
     <div className="split film-main">
@@ -446,20 +468,26 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
       </section>
       <section className="panel section viewer"><div className="section-header">
         <div className="preview-heading"><h2>Film preview</h2>
-          {previewOutdated && <span className="preview-previous" role="status"
+          {!canvasActive && previewOutdated && <span className="preview-previous" role="status"
             title="Build playback preview to see your latest edits.">前一版</span>}
         </div>
-        <div className="row wrap"><label className="check"><input type="checkbox" checked={lowQuality}
+        <div className="row wrap">{preview && (overlayMode || !!overlays.items.length) && <button type="button" aria-pressed={overlayMode}
+          onClick={() => overlayMode ? showOverlayPlayback() : openOverlayCanvas(playhead)}>
+          {overlayMode ? "Show playback" : "Edit overlays"}
+        </button>}
+          <label className="check"><input type="checkbox" checked={lowQuality}
           onChange={event => setLowQuality(event.target.checked)}/>Low Quality</label>
           <button disabled={lockedUI || !film} onClick={() => void action(() =>
             run("preview", {low_quality: lowQuality}))}>Build playback preview</button></div></div>
-        <div className="video-frame">
-          {preview ? <video ref={video} controls src={preview} onTimeUpdate={() => setPlayhead(Math.round((video.current?.currentTime || 0) * 1000))}/> :
-            display ? <><img alt={filename(display.path)} src={thumbnail(project.id, display.media_id, display.source_in_ms)}
+        <div className="video-frame" style={film ? {aspectRatio: `${film.render.width} / ${film.render.height}`} : undefined}>
+          {preview && <video ref={video} controls src={preview} hidden={canvasActive}
+            onTimeUpdate={event => {if (!canvasActive) setPlayhead(Math.round(event.currentTarget.currentTime * 1000));}}/>}
+          {(!preview || canvasActive) && (display ? <><img alt={filename(display.path)} src={thumbnail(project.id, display.media_id, displayTime)}
               className={(display.rotation_degrees || 0) % 180 ? "quarter-turn" : ""}
               style={{objectFit: display.fit === "crop" ? "cover" : "contain",
                 transform: "translate(-50%, -50%) rotate(" + (display.rotation_degrees || 0) + "deg)"}}/>{display.title && <span className="preview-caption">{display.title}</span>}</> :
-              <Icon name="film" size={36}/>}
+              <Icon name="film" size={36}/>)}
+          {canvasActive && film && <OverlayCanvas project={project.id} film={film} editor={overlays} time={playhead} disabled={overlayDisabled}/>}
         </div>
         {film && <div className="row"><input aria-label="Timeline playhead" type="range" max={viewerDuration} value={Math.min(playhead, viewerDuration)} onChange={event => seek(+event.target.value)}/>
           <small className="timecode">{clock(playhead, true)} / {clock(viewerDuration, true)}</small></div>}
@@ -526,7 +554,9 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
           {timelineClips.map(clip => <span className="timeline-title" key={clip.id} title={clip.title} style={timelineSpan(clip)}>{clip.title}</span>)}
           <span className="wave-playhead timeline-playhead" style={timelineCursor}/>
         </div>
+        <OverlayTracks film={film} editor={overlays} playhead={playhead} disabled={overlayDisabled}/>
       </div>
+      <OverlayControls film={film} editor={overlays} disabled={overlayDisabled} show={openOverlayCanvas}/>
       {current && <div className="clip-editor">
         <div className="section-header"><div><h3>{filename(current.path)}</h3><small>{clock(current.timeline_ms, true)} · {current.kind}</small></div>
           <div className="row wrap"><button disabled={currentIndex === 0} onClick={() => swap(current.id, film.clips[currentIndex - 1].id)}>Move left</button>
@@ -577,7 +607,10 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
         </div>
         <label className="field"><span>Title or caption</span><input key={current.id + current.title} defaultValue={current.title} maxLength={160}
           onBlur={event => {if (event.target.value !== current.title) changeClip({title: event.target.value});}} onKeyDown={event => {if (event.key === "Enter") event.currentTarget.blur();}}/></label>
-        <div className="row wrap"><label className="check"><input type="checkbox" checked={film.snap}
+        <div className="row wrap">
+          <button type="button" className="caption-length" aria-pressed={!!current.title_full_clip}
+            onClick={() => changeClip({title_full_clip: !current.title_full_clip})}>Full clip caption</button>
+          <label className="check"><input type="checkbox" checked={film.snap}
           onChange={event => edit({...film, snap: event.target.checked})}/> Snap boundaries to nearby beats</label>
           <label className="check"><input type="checkbox" checked={!!current.locked}
             onChange={event => edit({...film, clips: film.clips.map(clip => clip.id === current.id ? {...clip, locked: event.target.checked} : clip)})}/> Keep this shot when resampling</label></div>

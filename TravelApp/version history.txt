@@ -93,3 +93,17 @@ Applies a new song or trim to the current film while preserving clip order,
 source windows, and locks. Existing cuts stay close to their original timing
 and snap to nearby beats. A different trim length scales the timing
 proportionally. Undo restores the old soundtrack and cuts.
+
+V12 — Multi-layer timeline overlays
+V12.1 — Adds shared-time overlay lanes alongside Music, Visual, and Titles.
+V12.2 — Adds multilingual text styling and configurable background boxes.
+V12.3 — Adds transparent image overlays and persistent local asset copies.
+V12.4 — Adds direct positioning and resizing in the Film Editor canvas.
+V12.5 — Adds overlay trimming, layer ordering, duplication, and Undo/Redo.
+V12.6 — Composites overlays after reusing cached visual shots in both previews.
+V12.7 — Adds full-resolution composition and portable project asset folders.
+V12.8 — Adds multiple non-overlapping segments per overlay track, cross-track
+and same-track dragging, and full-clip captions in previews and exports.
+V12.9 — Ultra-Compact Overlay Editor UI. Adds a single-row text toolbar with
+multiline editing and text/background color popovers. More reveals precise
+timing, position, typography, visibility, and layer controls.

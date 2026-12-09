@@ -55,6 +55,34 @@ class IncrementalPreviewTests(unittest.TestCase):
         return command([executable("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:v:0",
                         "-map", "0:a:0", "-threads", "1", "-f", "framemd5", "-"])
 
+    def test_full_clip_caption_last_frames_preview_and_export(self):
+        self.fixture()
+        first, _, second = self.edit["clips"]
+        self.edit["clips"] = [first, second]
+        first.update(duration_ms=5500, transition="cut", title="Full clip")
+        second.update(duration_ms=500, transition="cut")
+        self.edit["music"].update(start_ms=0, end_ms=6000)
+        self.edit["render"].update(width=320, height=180)
+
+        def has_caption(path, at):
+            view = open_frame(path, "video", at)
+            lower_left = view.crop((0, view.height * 3 // 4, view.width // 2, view.height))
+            return bool((np.asarray(lower_left)[:, :, :3].min(axis=2) > 100).any())
+
+        baseline, _ = self.build(0, 2)
+        self.assertTrue(has_caption(baseline, 3000))
+        self.assertFalse(has_caption(baseline, 5250))
+        first["title_full_clip"] = True
+        normal, _ = self.build(1, 1)
+        self.assertTrue(self.studio.load(self.project, "travel")["clips"][0]["title_full_clip"])
+        result = self.studio.task(self.project, "preview", {"low_quality": True}, lambda *_: None)
+        low = self.store.cache / "previews" / (result["preview"].rsplit("/", 1)[1] + ".mp4")
+        exported = film.render_film(self.edit, self.store.output / "full-caption.mp4", self.store.cache)
+        for path in (normal, low, exported):
+            with self.subTest(path=path):
+                self.assertTrue(has_caption(path, 5250))
+                self.assertFalse(has_caption(path, 5750))
+
     def test_webm_playback_rates_preserve_slots_and_cache_other_shots(self):
         self.fixture()
         source = self.source / "colors.WEBM"

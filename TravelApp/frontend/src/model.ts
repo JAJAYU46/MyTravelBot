@@ -22,11 +22,26 @@ export type ShotPlan = { mode: "auto" | "exact" | "approximate"; target?: number
 export type Style = "Cinematic" | "Dynamic" | "Diary";
 export type Clip = Ref & {
   id: string; duration_ms: number; timeline_ms: number; source_in_ms: number; source_out_ms: number; playback_rate?: number;
-  fit: "fit" | "crop" | "blur"; transition: "cut" | "soft"; title: string; rotation_degrees?: 0 | 90 | 180 | 270; motion?: boolean; locked?: boolean;
+  fit: "fit" | "crop" | "blur"; transition: "cut" | "soft"; title: string; title_full_clip?: boolean; rotation_degrees?: 0 | 90 | 180 | 270; motion?: boolean; locked?: boolean;
 };
+export type OverlayBase = {
+  id: string; start_ms: number; end_ms: number; layer: number; visible: boolean;
+  x: number; y: number; width: number; height: number;
+};
+export type TextOverlay = OverlayBase & {
+  type: "text"; text: string; font_family: "sans" | "serif" | "cjk"; font_size: number;
+  bold: boolean; italic: boolean; align: "left" | "center" | "right";
+  text_color: string; text_opacity: number; background_enabled: boolean;
+  background_color: string; background_opacity: number; padding: number; radius: number;
+};
+export type ImageOverlay = OverlayBase & {
+  type: "image"; asset: string; name: string; opacity: number; rotation: 0 | 90 | 180 | 270;
+};
+export type Overlay = TextOverlay | ImageOverlay;
 export type Film = {
   schema_version: 1; kind: "travel"; project_id: string; folders: string[]; music: Music;
   duration_ms: number; style: Style; shot_plan?: ShotPlan; sampling_focus?: SamplingFocus; clips: Clip[]; snap: boolean; seed: number; omitted_media_ids?: string[];
+  overlays?: Overlay[];
   audio_analysis: { beats: number[]; energy: number[]; tempo: number | null };
   render: { width: number; height: number; fps: number; ambient?: boolean };
 };

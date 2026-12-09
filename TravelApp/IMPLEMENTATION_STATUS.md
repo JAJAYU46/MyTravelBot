@@ -2,6 +2,24 @@
 
 The upgrade uses the existing media index, project JSON, film editor, and FFmpeg renderer.
 
+## V12.9 — Ultra-Compact Overlay Editor UI
+
+The selected text overlay opens with a compact toolbar for text, font size, text color, background, bold, duplication, and deletion. Expand Text opens multiline editing. The split **BG** control toggles the background and opens its color, opacity, padding, and radius popover. **More** opens precise timing and positioning, typography, visibility, layer order, canvas editing, and copying. The toolbar wraps in narrow windows. Image overlays keep their existing editing layout.
+
+The toolbar groups the existing editor commands and preserves the film undo stack and saved overlay format. The Chromium workflow covers wide and narrow layouts, popovers, selection, Undo/Redo, canvas editing, timeline movement, and saving.
+
+## V12.1–V12.7 Multi-layer timeline overlays
+
+| Phase | Integration |
+| --- | --- |
+| V12.1 | `frontend/src/film.tsx`, `frontend/src/model.ts`, `frontend/src/overlays.tsx` and `frontend/src/style.css` extend the current timeline, common time scale, preview pane, and film undo stack. |
+| V12.2–V12.4 | `backend/overlays.py` shares Pillow rasterization across preview and export. `backend/api.py` exposes project-scoped image import and PNG rasterization. The editor supports both direct canvas gestures and numeric controls. `config.example.json` documents the optional Traditional Chinese font. |
+| V12.5 | Overlay edits remain attached to the global timeline. `backend/film.py` and `backend/studio.py` proportionally retime the collection when a soundtrack or regenerated film changes total length. The overlay track order and clip lock states persist. |
+| V12.6–V12.7 | `backend/film.py` composes RGBA overlays after the existing shot cache, then muxes the original audio path. `backend/studio.py` copies assets beside portable JSON on Save As and export. `schemas/travel-v1.schema.json` adds the optional top-level collection with no migration. |
+| Tests and docs | `tests/test_overlays.py` checks rasterization, decoded frames, cache reuse, retiming, and portability. `tests/v12-ui.cjs` exercises the browser controls with mocked HTTP. `README.md`, `VALIDATION.md` and `version history.txt` document the workflow. |
+
+Intervals use global integer milliseconds and the renderer's rounded frame numbers. The end is exclusive. The overlay cache identity tracks layer order, properties, fonts, assets, and render dimensions. Visual-shot and ambience keys stay independent. Overlay changes re-encode the composed preview stream from cached shots. Legacy projects have an empty overlay collection by default.
+
 ## V9.1–V9.5 Sampling Focus
 
 | Version | Files and functions | Result |

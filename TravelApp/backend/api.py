@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import re
@@ -8,7 +9,7 @@ from fastapi import FastAPI, Request
 from PIL import Image
 from starlette.concurrency import run_in_threadpool
 from uuid import uuid4
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .colors import video_track
@@ -18,6 +19,7 @@ from .jobs import Jobs
 from .media import branches, correction, duration_of, media_rows, probe, signature
 from .sampling import ANALYSIS_VERSION, thumbnail
 from .previews import PreviewPending, indexed_source, source_preview
+from .overlays import ASSET_FOLDER, MAX_IMAGE_BYTES, import_image, raster_overlay, validate_overlay
 from .studio import Studio
 
 
@@ -276,6 +278,29 @@ def create_app(store=None):
         if not source or not Path(source).is_file():
             return JSONResponse({"detail": "Choose an existing music file."}, status_code=404)
         return FileResponse(source)
+
+    @app.post("/api/projects/{project}/overlay-assets")
+    async def overlay_upload(project: str, request: Request):
+        store.project(project)
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_IMAGE_BYTES:
+                raise ValueError("Overlay images can be at most 32 MB.")
+            data.extend(chunk)
+        asset = await run_in_threadpool(import_image, store.data / ASSET_FOLDER, data)
+        return {"asset": asset}
+
+    @app.post("/api/projects/{project}/overlay-raster")
+    def overlay_raster(project: str, body: dict):
+        store.project(project)
+        width, height = body["width"], body["height"]
+        if type(width) is not int or type(height) is not int or not (64 <= width <= 3840 and 64 <= height <= 2160):
+            raise ValueError("Invalid overlay canvas dimensions.")
+        item = body["overlay"]
+        validate_overlay(item, 86_400_000)
+        output = io.BytesIO()
+        raster_overlay(item, width / height, store.data / ASSET_FOLDER).save(output, format="PNG")
+        return Response(output.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/projects/{project}/edits/{kind}")
     def get_edit(project: str, kind: str):

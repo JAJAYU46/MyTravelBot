@@ -133,6 +133,9 @@
           "title": {
             "type": "string"
           },
+          "title_full_clip": {
+            "type": "boolean"
+          },
           "rotation_degrees": {
             "enum": [
               0,
@@ -250,6 +253,48 @@
           "items": { "enum": ["landscape", "human", "animal", "city", "architecture", "food"] }
         },
         "strength": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "overlays": {
+      "type": "array",
+      "maxItems": 64,
+      "description": "Global film intervals in milliseconds. x and y are normalized top-left coordinates. Higher layers render above lower layers. Array order breaks layer ties.",
+      "items": {
+        "type": "object",
+        "required": ["id", "type", "layer", "visible", "start_ms", "end_ms", "x", "y", "width", "height"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "type": { "enum": ["text", "image"] },
+          "layer": { "type": "integer", "minimum": 0, "maximum": 63 },
+          "visible": { "type": "boolean" },
+          "start_ms": { "type": "integer", "minimum": 0 },
+          "end_ms": { "type": "integer", "minimum": 1 },
+          "x": { "type": "number", "minimum": 0, "maximum": 1 },
+          "y": { "type": "number", "minimum": 0, "maximum": 1 },
+          "width": { "type": "number", "minimum": 0.01, "maximum": 1 },
+          "height": { "type": "number", "minimum": 0.01, "maximum": 1 },
+          "asset": { "type": "string", "pattern": "^[a-f0-9]{64}\\.(png|jpg|webp)$" },
+          "name": { "type": "string" },
+          "rotation": { "enum": [0, 90, 180, 270] },
+          "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+          "text": { "type": "string", "maxLength": 1000 },
+          "font_family": { "enum": ["sans", "serif", "cjk"] },
+          "font_size": { "type": "integer", "minimum": 12, "maximum": 250 },
+          "bold": { "type": "boolean" },
+          "italic": { "type": "boolean" },
+          "align": { "enum": ["left", "center", "right"] },
+          "text_color": { "type": "string", "pattern": "^#[a-fA-F0-9]{6}$" },
+          "text_opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+          "background_enabled": { "type": "boolean" },
+          "background_color": { "type": "string", "pattern": "^#[a-fA-F0-9]{6}$" },
+          "background_opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+          "padding": { "type": "integer", "minimum": 0, "maximum": 100 },
+          "radius": { "type": "integer", "minimum": 0, "maximum": 150 }
+        },
+        "if": { "properties": { "type": { "const": "text" } } },
+        "then": { "required": ["text", "font_family", "font_size", "bold", "italic", "align", "text_color", "text_opacity",
+          "background_enabled", "background_color", "background_opacity", "padding", "radius"] },
+        "else": { "required": ["asset", "rotation", "opacity"] }
       }
     },
     "shot_plan": {

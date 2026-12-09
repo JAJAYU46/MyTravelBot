@@ -44,6 +44,22 @@ To swap the soundtrack after editing, load a song and click **Change Audio**. A 
 4. Use **Pin** or **Exclude** near the selected clip’s filename to update the media source’s sampling preference across the project. **Keep this shot when resampling** protects that timeline clip independently. **Resample unlocked clips** reuses analysis and keeps the locked shots and removed-source choices. Neighboring shots affected by manual timing and reordered shots are locked automatically. Use the checkbox to unlock a shot.
 5. Use **Build playback preview** for a cached 640-pixel preview. The timeline displays source thumbnails while editing. Use **Save JSON** to save immediately or **Save as** to write a portable `.travel.json` file. Edits autosave in the workspace. If media has moved, open the project and use **Relink sources** to map a previous folder to a new folder with the same relative paths.
 
+## Film overlays
+
+Choose **Add Text Overlay** or **Add Image Overlay** below the timeline. Each overlay starts at the playhead and has an independent interval on the same time scale as Music, Visual, and Titles. Choose **Add to track** to put text and images in free periods on the same track, or use **Add Overlay Track** to create another track. Drag a colored segment left or right or drop it onto another overlay track. Each move preserves the segment length. Segments on the same track cannot overlap, and overlapping segments on different tracks render together, with higher tracks in front. Drag either edge or edit Start, End, and Duration to trim a segment. Beat snapping uses the existing checkbox.
+
+Use **Full clip caption** beside **Title or caption** to display a clip’s caption until the clip ends in previews and exports. The default caption appears for up to 3.5 seconds.
+
+Select a text overlay to edit its text, font size, color, background, and bold in one toolbar. Use **Expand text** (↵) for multiple lines, the colored **A** for text color and opacity, and the arrow beside **BG** for background color, opacity, padding, and corner radius. **BG** toggles the box and keeps its style. Open **More** for precise timing, position, typography, layer order, visibility, and **Copy**.
+
+Choose **More → Edit on canvas** for text, or **Edit on canvas** for an image, to drag its position or resize its bounds. Coordinates are percentages of the complete frame, measured from the upper-left corner. Choose **Show playback** to return to the last encoded preview. Edits mark that preview **前一版**, and **Build playback preview** includes the new overlays. The overlay editor shows a source still at the playhead. Transitions and video motion are visible in the built playback.
+
+Text supports multiple lines, alignment, font style, arbitrary HEX colors, and an optional padded rounded background with independent opacity. Font size, padding, and radius use a 1080-pixel reference height. Windows uses Arial or Times New Roman for Latin text and Microsoft JhengHei for Traditional Chinese. Noto Sans CJK and PingFang are discovered where available. Set `overlay_cjk_font` in `config.json` to a local Traditional Chinese font if needed. The app uses one font per text overlay, so a mixed Chinese/English block uses the Chinese-capable font for both scripts.
+
+PNG, JPEG, and WebP images are copied to `data/travel-overlay-assets/` under their content hashes. The image fits inside its bounds without stretching and supports opacity and quarter-turn rotation. **Save as** and final export place an asset folder named `travel-overlay-assets` next to the travel JSON. Keep that folder with the JSON when transferring it. The existing relink workflow still handles the underlying film sources. If an overlay image is missing, select it and choose **Replace image**. Export reports unavailable assets.
+
+Use **Undo/Redo** for overlay edits, including one undo entry per drag. Clip replacements, source slip, reordering, and speed changes leave overlay timing in place. If **Change Audio** changes the total length, overlay times scale proportionally with the film. An overlay can span any number of cuts.
+
 ## V6 editing and color
 
 - **Media library.** Select a thumbnail to open its metadata and expandable preview. Use Previous and Next or the arrow keys to navigate the visible gallery. Escape closes the selection. Standard SDR H.264 MP4 can play directly. Other videos get a color-normalized browser proxy on demand, stored in the app cache.
@@ -147,5 +163,8 @@ Future improvements include per-shot preview caching, adaptive scene sampling fo
 - V11 — Visual Trimming, Beat Snapping
 - V11.1 — Continuous Preview, Previous Version
 - V11.3 — Soundtrack Swap, Beat Realignment
+- V12 — Overlay Tracks, Styled Text, Image Layers, Visual Placement
+- V12.8 — Overlay Segment Dragging, Full Clip Captions
+- V12.9 — Compact Overlay Toolbar, Style Popovers
 
 [Detailed version history](version%20history.txt)
