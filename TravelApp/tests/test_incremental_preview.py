@@ -100,6 +100,13 @@ class IncrementalPreviewTests(unittest.TestCase):
         track = next(item for item in data["streams"] if item["codec_type"] == "video")
         self.assertEqual(int(track["nb_frames"]), 42)
         self.assertAlmostEqual(float(data["format"]["duration"]), 1.75, delta=.04)
+        video_bytes = command([ffmpeg, "-v", "error", "-i", str(export), "-vf", "crop=2:2",
+                               "-an", "-threads", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
+        colors = np.frombuffer(video_bytes, np.uint8).reshape(42, 4, 3).mean(axis=1).argmax(axis=1)
+        # The normal-rate thumbnail ends at frame 18. The 10× WebM begins
+        # there and reaches the second source color inside its own slot.
+        self.assertTrue(np.all(colors[:18] == 2))
+        self.assertEqual((colors[18], colors[22]), (0, 1))
         samples = command([ffmpeg, "-v", "error", "-ss", "0.79", "-i", str(export),
                            "-vn", "-t", "0.13", "-ar", "48000", "-ac", "1", "-f", "f32le", "pipe:1"])
         samples = np.frombuffer(samples, dtype=np.float32)

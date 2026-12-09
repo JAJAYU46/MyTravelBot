@@ -4,17 +4,17 @@ import { SourcePreferences } from "./source-preferences";
 import { ReplaceMedia } from "./replace-media";
 import { SourceWindow } from "./source-window";
 import type { SourceRange } from "./source-window";
-import { adjustBoundary, api, autoFocus, clock, deleteClip, endpoint, filename, focusLabels, newClip, place, scope, thumbnail } from "./model";
+import { adjustBoundary, api, autoFocus, boundaryLimits, clock, deleteClip, endpoint, filename, focusLabels, newClip, place, scope, thumbnail } from "./model";
 import type { Clip, Film, Media, Music, Pick, Project, Run, SamplingFocus, ShotPlan, Style } from "./model";
 
 const playbackRates = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 9, 10];
 
 type Props = {
-  project: Project; rows: Media[]; film: Film | null; change(film: Film): void; save(film: Film, target?: string): Promise<void>;
+  project: Project; rows: Media[]; film: Film | null; change(film: Film, alreadySaved?: boolean): void; save(film: Film, target?: string, syncSoundtrack?: boolean): Promise<void>;
   onSoundtrack(track: Music): void;
   onShotPlan(plan: ShotPlan): Promise<void>;
-  patch(body: object): Promise<void>; patching: boolean; completedGeneration?: string;
-  preview: string; busy: boolean; pick: Pick; run: Run; action(operation: () => Promise<void>): Promise<void>; alert(text: string, bad?: boolean): void;
+  patch(body: object): Promise<void>; patching: boolean; completedGeneration?: string; completedAudioChange?: string;
+  preview: string; previewOutdated: boolean; previewDuration?: number; busy: boolean; pick: Pick; run: Run; action(operation: () => Promise<void>): Promise<void>; alert(text: string, bad?: boolean): void;
 };
 
 function Waveform({ music, playhead, seek, change, disabled }: {
@@ -74,14 +74,19 @@ function Milliseconds({ label, value, min = 0, max, commit, disabled = false }: 
     }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}/></label>;
 }
 
-export function FilmEditor({ project, rows, film, change, save, onSoundtrack, onShotPlan, patch, patching, completedGeneration, preview, busy, pick, run, action, alert }: Props) {
+export function FilmEditor({ project, rows, film, change, save, onSoundtrack, onShotPlan, patch, patching, completedGeneration, completedAudioChange, preview, previewOutdated, previewDuration, busy, pick, run, action, alert }: Props) {
   const [music, setMusic] = useState<Music | null>(() => {
     const draft = project.settings.soundtrack_draft;
-    return draft && draft.path !== film?.music.path ? draft : film?.music || draft || null;
+    if (draft && film && draft.path !== film.music.path) {
+      return {...draft, end_ms: Math.min(draft.end_ms, draft.start_ms + film.duration_ms)};
+    }
+    return film?.music || draft || null;
   });
   const [musicPath, setMusicPath] = useState(music?.display_name || music?.path || "");
   const [loadingMusic, setLoadingMusic] = useState(false);
   const [audioVersion, setAudioVersion] = useState(0);
+  const [restoringAudio, setRestoringAudio] = useState(false);
+  const audioChangeFrom = useRef<Film | null>(null);
   const musicFile = useRef<HTMLInputElement>(null);
   const [plan, setPlan] = useState<ShotPlan>(film?.shot_plan || project.settings.shot_plan || {mode: "auto"});
   function updatePlan(next: ShotPlan) {
@@ -120,15 +125,41 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
   const [redo, setRedo] = useState<Film[]>([]);
   useEffect(() => {
     if (!completedGeneration) return;
-    setPlayhead(0);
+    if (!preview) setPlayhead(0);
     setFocused("");
     setUndo([]);
     setRedo([]);
   }, [completedGeneration]);
+  useEffect(() => {
+    if (!completedAudioChange || !film) return;
+    const before = audioChangeFrom.current;
+    audioChangeFrom.current = null;
+    if (before) {
+      setUndo(stack => [...stack.slice(-39), before]);
+      setRedo([]);
+    }
+    setMusic(film.music);
+    setMusicPath(film.music.display_name || film.music.path);
+    onSoundtrack(film.music);
+  }, [completedAudioChange]);
+
   const audio = useRef<HTMLAudioElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const dragged = useRef("");
-  const lockedUI = busy || deleting;
+  const visualTrack = useRef<HTMLDivElement>(null);
+  const cutDrag = useRef<{
+    film: Film; index: number; pointer: number; x: number; msPerPixel: number;
+  } | null>(null);
+  const [cutDraft, setCutDraft] = useState<{ index: number; film: Film; original: Film } | null>(null);
+  const timelineClips = cutDraft && cutDraft.original === film ? cutDraft.film.clips : film?.clips ?? [];
+  const timelinePercent = (milliseconds: number) => milliseconds / (film?.duration_ms || 1) * 100;
+  const timelineSpan = (clip: Clip) => ({left: timelinePercent(clip.timeline_ms) + "%",
+    width: timelinePercent(clip.duration_ms) + "%"});
+  const timelineCursor = {left: Math.min(100, timelinePercent(playhead)) + "%"};
+  const lockedUI = busy || deleting || restoringAudio;
+  const changedSoundtrack = !!film && !!music && (music.path !== film.music.path ||
+    music.start_ms !== film.music.start_ms || music.end_ms !== film.music.end_ms);
+  const viewerDuration = previewDuration ?? film?.duration_ms ?? 0;
   const activeFilm = useRef(film);
   useEffect(() => {
     activeFilm.current = film;
@@ -155,6 +186,49 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
     setUndo(stack => [...stack.slice(-39), film]);
     setRedo([]);
     change(next);
+  }
+
+  function startCutDrag(event: React.PointerEvent<HTMLDivElement>, index: number) {
+    if (!film || lockedUI || event.button !== 0 || cutDrag.current) return;
+    const width = visualTrack.current?.getBoundingClientRect().width ?? 0;
+    const { lower, upper } = boundaryLimits(film, index);
+    if (!width || lower >= upper) return;
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
+    event.currentTarget.setPointerCapture(event.pointerId);
+    cutDrag.current = { film, index, pointer: event.pointerId, x: event.clientX, msPerPixel: film.duration_ms / width };
+    setCutDraft({ index, film, original: film });
+  }
+
+  function cutAtPointer(event: React.PointerEvent<HTMLDivElement>) {
+    const drag = cutDrag.current;
+    if (!drag || drag.pointer !== event.pointerId || drag.film !== film || lockedUI) return null;
+    const delta = event.clientX - drag.x;
+    const duration = drag.film.clips[drag.index].duration_ms;
+    return { index: drag.index, original: drag.film, film: Math.abs(delta) < 2 ? drag.film :
+      adjustBoundary(drag.film, drag.index, duration + Math.round(delta * drag.msPerPixel)) };
+  }
+
+  function cancelCutDrag() {
+    cutDrag.current = null;
+    setCutDraft(null);
+  }
+
+  function cutKey(event: React.KeyboardEvent<HTMLDivElement>, index: number) {
+    if (!film || lockedUI) return;
+    if (event.key === "Escape" && cutDrag.current) {
+      event.preventDefault();
+      cancelCutDrag();
+      return;
+    }
+    if (cutDrag.current || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const { lower, upper } = boundaryLimits(film, index);
+    const clip = film.clips[index];
+    const step = event.shiftKey ? 1000 : film.snap ? 200 : Math.ceil(1000 / film.render.fps);
+    const target = event.key === "Home" ? lower - clip.timeline_ms : event.key === "End" ? upper - clip.timeline_ms :
+      clip.duration_ms + (event.key === "ArrowLeft" ? -step : step);
+    edit(adjustBoundary(film, index, target));
   }
 
   function changeClip(patch: Partial<Clip>) {
@@ -228,8 +302,9 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
   }
 
   function seek(ms: number) {
-    setPlayhead(ms);
-    if (video.current) video.current.currentTime = ms / 1000;
+    const position = preview ? Math.min(ms, viewerDuration) : ms;
+    setPlayhead(position);
+    if (video.current) video.current.currentTime = position / 1000;
   }
 
   async function loadMusic(selection: string | File) {
@@ -245,7 +320,9 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
         if (!response.ok) throw new Error(payload.detail || "Could not import the soundtrack.");
         track = payload;
       }
-      setMusic(track); onSoundtrack(track); setMusicPath(track.display_name || track.path); setAudioPosition(0);
+      const draft = film && track.path !== film.music.path
+        ? {...track, end_ms: Math.min(track.end_ms, track.start_ms + film.duration_ms)} : track;
+      setMusic(draft); onSoundtrack(draft); setMusicPath(draft.display_name || draft.path); setAudioPosition(0);
       setAudioVersion(version => version + 1);
     } finally { setLoadingMusic(false); }
   }
@@ -259,6 +336,34 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
 
   function draftTrim(start_ms: number, end_ms: number) {
     if (music) setMusic({ ...music, start_ms, end_ms });
+  }
+
+  async function replaceSoundtrack() {
+    if (!film || !music || !changedSoundtrack) return;
+    audioChangeFrom.current = film;
+    await run("change-audio", { music });
+  }
+
+  async function restoreHistory(backwards: boolean) {
+    const next = (backwards ? undo : redo).at(-1);
+    if (!film || !next) return;
+    const track = next.music;
+    const changesTrack = track.path !== film.music.path || track.start_ms !== film.music.start_ms ||
+      track.end_ms !== film.music.end_ms;
+    if (changesTrack) {
+      setRestoringAudio(true);
+      try {
+        await save(next, undefined, true);
+        change(next, true);
+        setMusic(track);
+        setMusicPath(track.display_name || track.path);
+        setAudioPosition(0);
+        setAudioVersion(version => version + 1);
+        onSoundtrack(track);
+      } finally { setRestoringAudio(false); }
+    } else change(next);
+    setUndo(backwards ? undo.slice(0, -1) : [...undo, film]);
+    setRedo(backwards ? [...redo, film] : redo.slice(0, -1));
   }
 
   async function generate(resample: boolean) {
@@ -292,7 +397,9 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
           <div className="row wrap"><Milliseconds label="Trim start (s)" value={music.start_ms} max={music.end_ms - 100}
             commit={start => draftTrim(start, music.end_ms)} disabled={busy}/><Milliseconds label="Trim end (s)" value={music.end_ms}
             min={music.start_ms + 100} max={music.length_ms} commit={end => draftTrim(music.start_ms, end)} disabled={busy}/>
-            <button onClick={() => {if (audio.current) {audio.current.currentTime = music.start_ms / 1000; void audio.current.play().catch(() => alert("Music playback is unavailable.", true));}}}>Play from trim start</button></div>
+            <button onClick={() => {if (audio.current) {audio.current.currentTime = music.start_ms / 1000; void audio.current.play().catch(() => alert("Music playback is unavailable.", true));}}}>Play from trim start</button>
+            {film && <button disabled={lockedUI || loadingMusic || !changedSoundtrack}
+              onClick={() => void action(replaceSoundtrack)}>Change Audio</button>}</div>
           </> : <p>Load a track to view its waveform and select the film duration.</p>}
         <div className="row wrap">
           <label className="field compact"><span>Editing style</span><select value={style} onChange={event => setStyle(event.target.value as Style)}>
@@ -337,12 +444,15 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
           onClick={() => void action(() => generate(false))}>Auto generate</button>
           <button disabled={lockedUI || loadingMusic || patching || focusNeedsSmart || !film || !music || !library.length} onClick={() => void action(() => generate(true))}>Resample unlocked clips</button></div>
       </section>
-      <section className="panel section viewer"><div className="section-header"><h2>Film preview</h2>
+      <section className="panel section viewer"><div className="section-header">
+        <div className="preview-heading"><h2>Film preview</h2>
+          {previewOutdated && <span className="preview-previous" role="status"
+            title="Build playback preview to see your latest edits.">前一版</span>}
+        </div>
         <div className="row wrap"><label className="check"><input type="checkbox" checked={lowQuality}
           onChange={event => setLowQuality(event.target.checked)}/>Low Quality</label>
-          <button disabled={lockedUI || !film} onClick={() => void action(async () => {
-            if (film) {await save(film); await run("preview", {low_quality: lowQuality});}
-          })}>Build playback preview</button></div></div>
+          <button disabled={lockedUI || !film} onClick={() => void action(() =>
+            run("preview", {low_quality: lowQuality}))}>Build playback preview</button></div></div>
         <div className="video-frame">
           {preview ? <video ref={video} controls src={preview} onTimeUpdate={() => setPlayhead(Math.round((video.current?.currentTime || 0) * 1000))}/> :
             display ? <><img alt={filename(display.path)} src={thumbnail(project.id, display.media_id, display.source_in_ms)}
@@ -351,14 +461,14 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
                 transform: "translate(-50%, -50%) rotate(" + (display.rotation_degrees || 0) + "deg)"}}/>{display.title && <span className="preview-caption">{display.title}</span>}</> :
               <Icon name="film" size={36}/>}
         </div>
-        {film && <div className="row"><input aria-label="Timeline playhead" type="range" max={film.duration_ms} value={Math.min(playhead, film.duration_ms)} onChange={event => seek(+event.target.value)}/>
-          <small className="timecode">{clock(playhead, true)} / {clock(film.duration_ms, true)}</small></div>}
+        {film && <div className="row"><input aria-label="Timeline playhead" type="range" max={viewerDuration} value={Math.min(playhead, viewerDuration)} onChange={event => seek(+event.target.value)}/>
+          <small className="timecode">{clock(playhead, true)} / {clock(viewerDuration, true)}</small></div>}
       </section>
     </div>
     {film && <section className="panel section timeline-editor"><div className="section-header"><div><h2>Timeline</h2>
       <p>{film.clips.length} {film.clips.length === 1 ? "shot" : "shots"} · {clock(film.duration_ms, true)} · {film.audio_analysis.tempo ? film.audio_analysis.tempo + " BPM" : "Tempo unavailable"}</p></div>
-      <div className="row wrap"><button disabled={lockedUI || !undo.length} onClick={() => { const previous = undo.at(-1)!; setUndo(undo.slice(0, -1)); setRedo([...redo, film]); change(previous); }}>Undo</button>
-        <button disabled={lockedUI || !redo.length} onClick={() => { const next = redo.at(-1)!; setRedo(redo.slice(0, -1)); setUndo([...undo, film]); change(next); }}>Redo</button>
+      <div className="row wrap"><button disabled={lockedUI || !undo.length} onClick={() => void action(() => restoreHistory(true))}>Undo</button>
+        <button disabled={lockedUI || !redo.length} onClick={() => void action(() => restoreHistory(false))}>Redo</button>
         <button disabled={lockedUI} onClick={() => void action(async () => {await save(film); alert("Saved film edit.");})}>Save JSON</button>
         <button disabled={lockedUI} onClick={() => void action(async () => {
           const target = await pick("save", "New file path ending in .travel.json"); if (target) {await save(film, target); alert("Saved film JSON.");}
@@ -369,21 +479,53 @@ export function FilmEditor({ project, rows, film, change, save, onSoundtrack, on
           const bounds = event.currentTarget.getBoundingClientRect(); seek(Math.round((event.clientX - bounds.left) / bounds.width * film.duration_ms));
         }}>
           <svg aria-hidden="true" viewBox="0 0 500 30" preserveAspectRatio="none">{film.audio_analysis.energy.map((value, position, energy) =>
-            <line key={position} x1={position / energy.length * 500} x2={position / energy.length * 500} y1={15 - Math.min(14, value * 32)}
+            <line key={position} x1={(position + .5) / energy.length * 500} x2={(position + .5) / energy.length * 500} y1={15 - Math.min(14, value * 32)}
               y2={15 + Math.min(14, value * 32)} stroke="#8ab7ef"/>)}</svg>
-          {film.audio_analysis.beats.map(beat => <span className="beat" title={clock(beat, true)} key={beat} style={{left: beat / film.duration_ms * 100 + "%"}}/>)}
-          <span className="wave-playhead" style={{left: Math.min(100, playhead / film.duration_ms * 100) + "%"}}/>
+          {film.audio_analysis.beats.map(beat => <span className="beat" title={clock(beat, true)} key={beat} style={{left: timelinePercent(beat) + "%"}}/>)}
+          <span className="wave-playhead timeline-playhead" style={timelineCursor}/>
         </div>
-        <div className="track-label">Visual</div><div className="shot-track">{film.clips.map(clip =>
-          <button key={clip.id} className={"shot " + (clip.id === current?.id ? "selected" : "")}
-            draggable={!busy} onDragStart={event => {dragged.current = clip.id; event.dataTransfer.setData("text/plain", clip.id);}}
-            onDragOver={event => event.preventDefault()} onDrop={event => {event.preventDefault(); swap(dragged.current, clip.id);}}
-            style={{flexGrow: clip.duration_ms}} title={filename(clip.path)} onClick={() => {setFocused(clip.id); seek(clip.timeline_ms);}}>
-            <img alt="" loading="lazy" src={thumbnail(project.id, clip.media_id, clip.source_in_ms)}
-              style={{transform: "rotate(" + (clip.rotation_degrees || 0) + "deg)"}}/><span>{clock(clip.duration_ms, true)}</span>
-          </button>)}</div>
-        <div className="track-label">Titles</div><div className="title-track">{film.clips.map(clip => <span key={clip.id} title={clip.title}
-          style={{flexGrow: clip.duration_ms}}>{clip.title}</span>)}</div>
+        <div className="track-label">Visual</div><div className="shot-track" ref={visualTrack}>
+          {timelineClips.map(clip => <div key={clip.id} className="shot-slot" style={timelineSpan(clip)}>
+            <button className={"shot " + (clip.id === current?.id ? "selected" : "")}
+              draggable={!lockedUI} onDragStart={event => {dragged.current = clip.id; event.dataTransfer.setData("text/plain", clip.id);}}
+              onDragOver={event => event.preventDefault()} onDrop={event => {event.preventDefault(); swap(dragged.current, clip.id);}}
+              title={filename(clip.path)} onClick={() => {setFocused(clip.id); seek(clip.timeline_ms);}}>
+              <img alt="" loading="lazy" src={thumbnail(project.id, clip.media_id, clip.source_in_ms)}
+                style={{transform: "rotate(" + (clip.rotation_degrees || 0) + "deg)"}}/><span>{clock(clip.duration_ms, true)}</span>
+            </button>
+          </div>)}
+          {timelineClips.slice(0, -1).map((clip, index) => {
+          const next = timelineClips[index + 1];
+          const limits = next ? boundaryLimits(film, index) : null;
+          const disabled = lockedUI || !!limits && limits.lower >= limits.upper;
+          const active = cutDraft?.index === index && cutDraft.original === film;
+          const snapped = active && !!next && film.snap && film.audio_analysis.beats.includes(next.timeline_ms);
+          return next && limits && <div key={clip.id} className={`cut-handle${active ? " active" : ""}${snapped ? " snapped" : ""}`}
+              style={{left: timelinePercent(next.timeline_ms) + "%",
+                width: `min(14px, ${timelinePercent(Math.min(clip.duration_ms, next.duration_ms))}%)`}}
+              role="slider" tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-orientation="horizontal"
+              aria-label={`Cut between clips ${index + 1} and ${index + 2}`}
+              aria-valuemin={limits.lower} aria-valuemax={Math.max(limits.lower, limits.upper)}
+              aria-valuenow={next.timeline_ms} aria-valuetext={clock(next.timeline_ms, true)}
+              title={`Drag cut · ${clock(next.timeline_ms, true)}`}
+              onPointerDown={event => startCutDrag(event, index)}
+              onPointerMove={event => { const draft = cutAtPointer(event); if (draft) setCutDraft(draft); }}
+              onPointerUp={event => {
+                if (cutDrag.current?.pointer !== event.pointerId) return;
+                const draft = cutAtPointer(event);
+                cancelCutDrag();
+                if (draft) edit(draft.film);
+              }}
+              onPointerCancel={event => { if (cutDrag.current?.pointer === event.pointerId) cancelCutDrag(); }}
+              onLostPointerCapture={event => { if (cutDrag.current?.pointer === event.pointerId) cancelCutDrag(); }}
+              onKeyDown={event => cutKey(event, index)}/>;
+          })}
+          <span className="wave-playhead timeline-playhead" style={timelineCursor}/>
+        </div>
+        <div className="track-label">Titles</div><div className="title-track">
+          {timelineClips.map(clip => <span className="timeline-title" key={clip.id} title={clip.title} style={timelineSpan(clip)}>{clip.title}</span>)}
+          <span className="wave-playhead timeline-playhead" style={timelineCursor}/>
+        </div>
       </div>
       {current && <div className="clip-editor">
         <div className="section-header"><div><h3>{filename(current.path)}</h3><small>{clock(current.timeline_ms, true)} · {current.kind}</small></div>

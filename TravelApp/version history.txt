@@ -77,3 +77,19 @@ Adds this detailed history and a brief Version History section to the README.
 
 V10 update — Extends clip playback to 10x. New choices use 0.5x steps through
 4x, then 1x steps through 10x. Existing clips retain saved quarter-step rates.
+
+V11 — Visual timeline trimming
+Drag the divider between two clips to adjust their durations while keeping the
+music length fixed. The divider uses the existing beat snapping setting.
+Each completed drag is one undoable edit. Numeric duration editing and dragging
+a clip to reorder it remain available.
+
+V11.1 — Continuous film preview
+Editing the timeline keeps the last built preview playable at its current
+position. A previous-version badge stays visible until a new preview is ready.
+
+V11.3 — Change Audio
+Applies a new song or trim to the current film while preserving clip order,
+source windows, and locks. Existing cuts stay close to their original timing
+and snap to nearby beats. A different trim length scales the timing
+proportionally. Undo restores the old soundtrack and cuts.

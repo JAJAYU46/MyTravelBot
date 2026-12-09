@@ -117,6 +117,41 @@ def positions(clips):
     return cursor
 
 
+def change_audio(film, music, report=lambda *_: None):
+    """Fit the existing sequence to a new soundtrack without resampling media."""
+    start, end = trim_range(music)
+    duration = end - start
+    clips = film["clips"]
+    minimum = math.ceil(1000 / film["render"]["fps"])
+    if duration < len(clips) * minimum:
+        raise ValueError("Choose a longer music trim so every existing clip can keep at least one frame.")
+    report(0, 2, "Analyzing the replacement soundtrack")
+    track = audio_info(music["path"])
+    if end > track["length_ms"]:
+        raise ValueError("The replacement soundtrack is shorter than the selected trim.")
+    music = {**music, **track}
+    features = music_features(music["path"], start, end)
+    report(1, 2, "Aligning existing cuts")
+    # Start with proportional cuts when the requested runtime changes, reserving
+    # at least one frame for each remaining shot.
+    targets = [0]
+    for index, clip in enumerate(clips[1:], 1):
+        target = round(clip["timeline_ms"] * duration / film["duration_ms"])
+        targets.append(min(duration - (len(clips) - index) * minimum, max(targets[-1] + minimum, target)))
+    targets.append(duration)
+
+    cuts = [0]
+    beats = features["beats"] if film.get("snap", True) else []
+    for index, target in enumerate(targets[1:-1], 1):
+        low, high = cuts[-1] + minimum, targets[index + 1] - minimum
+        nearby = [beat for beat in beats if max(low, target - 175) <= beat <= min(high, target + 175)]
+        cuts.append(min(nearby, key=lambda beat: (abs(beat - target), beat)) if nearby else target)
+    cuts.append(duration)
+    retimed = [{**clip, "duration_ms": cuts[index + 1] - cuts[index]} for index, clip in enumerate(clips)]
+    positions(retimed)
+    return {**film, "clips": retimed, "music": music, "duration_ms": duration, "audio_analysis": features}
+
+
 SHOT_TARGETS = (20, 50, 100, 150, 200)
 
 

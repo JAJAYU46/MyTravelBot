@@ -285,7 +285,8 @@ def create_app(store=None):
     def save_edit(project: str, kind: str, body: dict):
         if kind != body["edit"].get("kind"):
             raise ValueError("The edit format does not match the requested project type.")
-        return studio.save(project, body["edit"], body.get("destination"))
+        return studio.save(project, body["edit"], body.get("destination"),
+                           sync_soundtrack=body.get("sync_soundtrack") is True)
 
     @app.post("/api/projects/{project}/relink")
     def relink(project: str, body: dict):
@@ -319,7 +320,7 @@ def create_app(store=None):
     @app.post("/api/projects/{project}/jobs/{action}")
     def start_job(project: str, action: str, body: dict):
         store.project(project)
-        if action not in {"scan", "analyze", "film", "book", "preview", "export"}:
+        if action not in {"scan", "analyze", "film", "book", "preview", "export", "change-audio"}:
             raise ValueError("Unsupported processing action.")
         return jobs.start(project, action, body)
 

@@ -39,12 +39,14 @@ function App() {
   const [missing, setMissing] = useState<string[]>([]);
   const [suggestions, setSuggestions] = useState<Record<string, Media["suggestion"]>>({});
   const [sceneLabels, setSceneLabels] = useState<Record<string, Label[]>>({});
-  const [preview, setPreview] = useState("");
+  const [preview, setPreview] = useState<{ url: string; film: Film | null } | null>(null);
+  const previewRequest = useRef<{ jobId: string; film: Film | null } | null>(null);
+  const [startingFilmJob, setStartingFilmJob] = useState(false);
   const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
   const [patching, setPatching] = useState(false);
   const [createName, setCreateName] = useState("");
   const [dialog, setDialog] = useState<{ prompt: string; value: string; resolve: (value: string | null) => void } | null>(null);
-  const busy = activeJob(job);
+  const busy = activeJob(job) || startingFilmJob;
   const tab = tabs.find(tab => tab.id === page)!;
 
   const notify = (text: string, bad = false) => setMessage({ text, bad });
@@ -77,8 +79,10 @@ function App() {
     setProject(selected); setMedia(rows); setFilm(travel); setBook(photobook);
     setHistory(exports); setJobHistory(jobs); setSuggestions(selected.settings.suggestions || {});
     setSceneLabels(selected.settings.scene_labels || {});
-    setMissing(unavailable); setPreview(""); setPage(destination);
-    setJob(jobs.findLast(candidate => activeJob(candidate)) || null);
+    setMissing(unavailable); setPreview(null); setPage(destination);
+    const active = jobs.findLast(candidate => activeJob(candidate)) || null;
+    previewRequest.current = active?.action === "preview" ? { jobId: active.id, film: travel } : null;
+    setJob(active);
   }
 
   async function create() {
@@ -97,9 +101,17 @@ function App() {
   async function run(action: string, options: Record<string, unknown> = {}) {
     if (!project || busy) return;
     setMessage(null);
-    await flushEdits();
-    const started = await api<Job>(endpoint(project.id, "/jobs/" + action), "POST", options);
-    setJob(started);
+    const buildingPreview = action === "preview";
+    const starting = buildingPreview || action === "change-audio";
+    if (starting) setStartingFilmJob(true);
+    try {
+      await flushEdits();
+      const started = await api<Job>(endpoint(project.id, "/jobs/" + action), "POST", options);
+      if (buildingPreview) previewRequest.current = { jobId: started.id, film };
+      setJob(started);
+    } finally {
+      if (starting) setStartingFilmJob(false);
+    }
   }
 
   useEffect(() => {
@@ -116,9 +128,12 @@ function App() {
           return;
         }
         const result = current.result;
-        if (result?.edit?.kind === "travel") { setFilm(result.edit); setPreview(""); }
+        if (result?.edit?.kind === "travel") setFilm(result.edit);
         if (result?.edit?.kind === "book") setBook(result.edit);
-        if (result?.preview) setPreview(result.preview);
+        if (current.action === "preview" && current.status === "done" && result?.preview) {
+          const built = previewRequest.current;
+          setPreview({ url: result.preview, film: built?.jobId === current.id ? built.film : null });
+        }
         if (result?.scene_labels) {
           setSceneLabels(result.scene_labels);
           setSuggestions(result.suggestions || {});
@@ -166,9 +181,9 @@ function App() {
     finally { setPatching(false); }
   }
 
-  function enqueue(edit: Film | Book, destination?: string) {
+  function enqueue(edit: Film | Book, destination?: string, syncSoundtrack = false) {
     const write = writes.current.catch(() => undefined).then(() =>
-      api(endpoint(edit.project_id, "/edits/" + edit.kind), "PUT", { edit, destination }));
+      api(endpoint(edit.project_id, "/edits/" + edit.kind), "PUT", { edit, destination, sync_soundtrack: syncSoundtrack || undefined }));
     writes.current = write.catch(() => undefined);
     return write;
   }
@@ -181,16 +196,17 @@ function App() {
     else await writes.current;
   }
 
-  function editChanged(edit: Film | Book) {
-    if (edit.kind === "travel") { setFilm(edit); setPreview(""); } else setBook(edit);
+  function editChanged(edit: Film | Book, alreadySaved = false) {
+    if (edit.kind === "travel") setFilm(edit); else setBook(edit);
+    if (alreadySaved) return;
     pending.current[edit.kind] = edit;
     clearTimeout(autosave.current);
     autosave.current = window.setTimeout(() => void perform(flushEdits), 325);
   }
 
-  async function save(edit: Film | Book, destination?: string) {
+  async function save(edit: Film | Book, destination?: string, syncSoundtrack = false) {
     delete pending.current[edit.kind];
-    await enqueue(edit, destination);
+    await enqueue(edit, destination, syncSoundtrack);
   }
 
   async function relink() {
@@ -286,9 +302,11 @@ function App() {
         {project && page === "film" && <FilmEditor key={project.id} project={project} rows={media} film={film}
           patch={patchProject} patching={patching} onShotPlan={plan => patchProject({settings: {shot_plan: plan}})}
           completedGeneration={job?.action === "film" && job.status === "done" ? job.id : undefined}
+          completedAudioChange={job?.action === "change-audio" && job.status === "done" ? job.id : undefined}
           onSoundtrack={track => setProject(active => active?.id === project.id ?
             {...active, settings: {...active.settings, soundtrack_draft: track}} : active)}
-          change={editChanged} save={save} preview={preview} busy={busy} pick={pick}
+          change={editChanged} save={save} preview={preview?.url || ""} previewOutdated={!!preview && preview.film !== film}
+          previewDuration={preview?.film?.duration_ms} busy={busy} pick={pick}
           run={run} action={perform} alert={notify}/>}
         {project && page === "book" && <BookEditor key={project.id} project={project} rows={media} book={book}
           change={editChanged} save={save} busy={busy} pick={pick} run={run} action={perform} alert={notify}/>}

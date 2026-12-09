@@ -32,13 +32,15 @@ Photos and videos can share folders. Video inputs include MP4, MOV, and WebM. Ch
 
 ## Music and film
 
+To swap the soundtrack after editing, load a song and click **Change Audio**. A new song initially uses the film's current length, or as much music as is available. Choose a different trim to adjust clip durations proportionally. With beat snapping on, existing cuts move to a nearby beat within 175 ms when there is room. Source windows, clip order, speed, and locks are preserved. Use **Undo** to restore the previous soundtrack and cuts.
+
 **Photo Zoom** uses a centered, eased 4% zoom at the selected frame rate. Normal preview, Low Quality preview, and final MP4 use the same motion.
 
 **Playback speed** is available for each selected video clip from 0.5× through 4× in 0.5× steps and from 5× through 10× in 1× steps. Previously saved 0.25× steps still play at their saved speed. Changing speed keeps the timeline slot and adjusts Source Out within the available footage. Source-window playback, timeline previews, and final MP4 use the saved speed. The soundtrack timing stays fixed. Diary ambience follows the clip speed and retains its pitch. If footage runs short, the rendered clip holds its final frame.
 
 1. In **Film editor**, enter a music path and choose **Load music**, or use **Browse…**. Use the player or click and drag on the waveform to seek. Drag the trim handles or enter start and end seconds with millisecond precision. The resulting film duration is the difference between those two values.
 2. Choose **Cinematic**, **Dynamic**, or **Diary**, then **Auto generate**. Diary can mix source ambience under the music. The film preserves capture order and distributes shots across events. Cuts are adjusted toward useful onsets within each style’s pacing range.
-3. Select or drag timeline shots. Use **Replace**, **Insert after**, or **Delete clip** to change sources. Edit the source range, clip duration, title, framing, or transition. Clip duration changes share time with the adjacent shot. Beat snapping is optional. Deleting a shot extends the next shot, or the previous shot when deleting the last. TravelApp extends a neighboring video’s source window first, uses the other adjacent shot if needed, and reports any remaining final-frame hold. **Undo** and **Redo** apply to the current editor session.
+3. Select or drag timeline shots. Use **Replace**, **Insert after**, or **Delete clip** to change sources. Edit the source range, clip duration, title, framing, or transition. The **Music**, **Visual**, and **Titles** tracks share one time scale and playhead. Drag a divider between two clips in the **Visual** track or use **Clip duration (s)** to share time between adjacent shots. With **Snap boundaries to nearby beats** checked, a cut within 175 ms of a beat snaps to it. Deleting a shot extends the next shot, or the previous shot when deleting the last. TravelApp extends a neighboring video’s source window first, uses the other adjacent shot if needed, and reports any remaining final-frame hold. **Undo** and **Redo** apply to the current editor session.
 4. Use **Pin** or **Exclude** near the selected clip’s filename to update the media source’s sampling preference across the project. **Keep this shot when resampling** protects that timeline clip independently. **Resample unlocked clips** reuses analysis and keeps the locked shots and removed-source choices. Neighboring shots affected by manual timing and reordered shots are locked automatically. Use the checkbox to unlock a shot.
 5. Use **Build playback preview** for a cached 640-pixel preview. The timeline displays source thumbnails while editing. Use **Save JSON** to save immediately or **Save as** to write a portable `.travel.json` file. Edits autosave in the workspace. If media has moved, open the project and use **Relink sources** to map a previous folder to a new folder with the same relative paths.
 
@@ -55,6 +57,8 @@ See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for the baseline compar
 ## Incremental playback previews
 
 **Build playback preview** keeps completed 640px shot renders outside the source folders. A single-shot edit normally rerenders that shot and reuses the rest. Reordering reuses shots whose frame counts stay the same, and changing only the music trim remuxes the soundtrack. The existing soft transition is a fade within one shot. The preview status shows how many shots were reused or rendered. Preview artifacts are evicted by least recent use as the dedicated caches fill up.
+
+You can keep watching a built film preview while editing. The **前一版** badge shows that the player is still showing the previous edit. **Build playback preview** replaces it when the new render finishes.
 
 Final MP4 export still renders from the original sources at the project’s export settings. See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for the measured preview build times.
 
@@ -140,5 +144,8 @@ Future improvements include per-shot preview caching, adaptive scene sampling fo
 - V8 — Smooth Zoom, Date Sampling, Film Preferences, Sidebar Logo, Source Extension
 - V9 — Sampling Focus, Temporal Classification, Locked Resampling
 - V10 — WebM Support, Speed Adjustment, Version History
+- V11 — Visual Trimming, Beat Snapping
+- V11.1 — Continuous Preview, Previous Version
+- V11.3 — Soundtrack Swap, Beat Realignment
 
 [Detailed version history](version%20history.txt)

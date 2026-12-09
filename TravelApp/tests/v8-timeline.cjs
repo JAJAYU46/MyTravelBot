@@ -7,7 +7,7 @@ const source = path.join(__dirname, "../frontend/src/model.ts");
 const [{ text }] = buildSync({ entryPoints: [source], bundle: true, format: "cjs", write: false }).outputFiles;
 const moduleScope = { exports: {} };
 vm.runInNewContext(text, { module: moduleScope });
-const { deleteClip, place } = moduleScope.exports;
+const { adjustBoundary, deleteClip, place } = moduleScope.exports;
 
 const previous = { id: "prev", media_id: "prev", kind: "video", duration_ms: 2000,
   source_in_ms: 2000, source_out_ms: 4000, fit: "blur", transition: "soft", title: "Keep", locked: true };
@@ -76,4 +76,17 @@ assert.equal(result.holdMs, 0);
 result = run([removed, fast], 0, { next: 6000 });
 assert.deepEqual(windowOf(result.film.clips[0]), [0, 6000, 4000]);
 assert.equal(result.holdMs, 1000);
-console.log("Timeline deletion passed for both directions, bounded fallback, photos, and retimed clips.");
+const trim = { clips: place([previous, next, image]), duration_ms: 6000, snap: true, render: {fps: 30},
+  audio_analysis: { beats: [2000, 2500, 3000] } };
+const snapped = adjustBoundary(trim, 0, 2390);
+assert.equal(snapped.clips[0].duration_ms, 2500);
+assert.equal(snapped.clips[1].duration_ms, 1500);
+assert.equal(snapped.clips[2].timeline_ms, 4000);
+assert.deepEqual(windowOf(snapped.clips[1]), [3000, 5000, 1500]);
+assert.equal(adjustBoundary(trim, 0, 2070), trim);
+const free = adjustBoundary({ ...trim, snap: false }, 0, 2390);
+assert.equal(free.clips[1].timeline_ms, 2390);
+const clamped = adjustBoundary(trim, 0, 9000);
+assert.equal(clamped.clips[1].duration_ms, 34);
+assert.equal(clamped.clips[2].timeline_ms, 4000);
+console.log("Timeline deletion and trimming passed, including beat snapping and frame limits.");

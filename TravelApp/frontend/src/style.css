@@ -157,18 +157,32 @@ button.trim-handle:hover:not(:disabled) { background: #4c91ec; }
 .video-frame img.quarter-turn { width: 100cqh; height: 100cqw; }
 .video-frame video { inset: 0; }
 .preview-caption { position: absolute; left: 5%; bottom: 8%; padding: 4px 7px; border-radius: 4px; background: #122944e8; color: white; }
+.preview-heading { display: flex; align-items: center; gap: 8px; }
+.preview-previous { padding: 2px 7px; border: 1px solid #c89a54; border-radius: 4px; background: #fff5e4;
+  color: #774508; font-size: 12px; white-space: nowrap; }
 .viewer .row { margin-top: 8px; }
 .timecode { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tracks { display: grid; grid-template-columns: 49px minmax(0, 1fr); gap: 5px; align-items: center; }
 .track-label { color: var(--muted); font-size: 12px; }
-.music-track { height: 31px; }
+.music-track { height: 31px; border: 0; box-shadow: inset 0 0 0 1px #cbdced; overflow: hidden; }
 .music-track .beat { background: #679ad9; }
-.shot-track, .title-track { display: flex; gap: 2px; overflow: auto; }
-.shot, .title-track span { flex-basis: 0; min-width: 36px; overflow: hidden; }
-.shot { display: grid; padding: 0; min-height: 55px; position: relative; }
+.shot-track, .title-track { position: relative; overflow: hidden; }
+.shot-track { height: 55px; }
+.title-track { height: 16px; }
+.shot-slot, .timeline-title { position: absolute; inset-block: 0; overflow: hidden; }
+.timeline-playhead { z-index: 2; background: #1b5caa; }
+.shot { display: grid; width: 100%; height: 100%; padding: 0; position: relative; overflow: hidden; }
+.cut-handle { position: absolute; z-index: 1; top: 0; bottom: 0; transform: translateX(-50%);
+  display: grid; place-items: center; cursor: ew-resize; touch-action: none; user-select: none; }
+.cut-handle::after { content: ""; width: min(5px, 100%); min-width: 1px; height: 24px; border-radius: 3px;
+  background: #58789d; box-shadow: 0 0 0 1px #fff; }
+.cut-handle:hover::after, .cut-handle:focus-visible::after, .cut-handle.active::after { background: #1a62b6; }
+.cut-handle.snapped::after { background: #137351; }
+.cut-handle[aria-disabled="true"] { cursor: default; opacity: .55; }
 .shot img { width: 100%; height: 55px; object-fit: cover; }
 .shot span { position: absolute; left: 3px; bottom: 3px; color: #fff; background: #142b46e8; padding: 1px 3px; border-radius: 3px; font-size: 10px; }
-.title-track span { background: #e8eff8; color: #335b87; border-radius: 3px; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; min-height: 16px; padding: 1px 4px; }
+.timeline-title { overflow: hidden; background: #e8eff8; color: #335b87; border-radius: 3px; white-space: nowrap;
+  text-overflow: ellipsis; font-size: 11px; text-indent: 4px; }
 .clip-fields { align-items: start; }
 .clip-editor > .row { margin-bottom: 5px; }
 .book-settings { align-items: center; }

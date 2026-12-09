@@ -1,9 +1,10 @@
 import unittest
 from unittest.mock import patch
 
-from backend.film import generate_film, validate_film
+from backend.film import change_audio, generate_film, validate_film
 from backend.studio import Studio
 from tests import test_media
+from tests.test_film import music_file
 
 
 class ShotTargetTests(unittest.TestCase):
@@ -52,6 +53,48 @@ class ShotTargetTests(unittest.TestCase):
         self.assertEqual([clip["media_id"] for clip in fresh["clips"]], pinned)
         self.assertEqual(fresh["omitted_media_ids"], [self.items[13]["id"]])
         self.assertEqual(fresh["duration_ms"], self.music["length_ms"])
+
+    def test_change_audio_preserves_shots_and_snaps_existing_cuts(self):
+        previous = self.generate({"mode": "exact", "target": 3})
+        previous["clips"][0].update(locked=True, rotation_degrees=90, title="Locked edit")
+        previous["clips"][1]["motion"] = True
+        for clip, duration, start in zip(previous["clips"], (300, 700, 1000), (0, 300, 1000)):
+            clip.update(duration_ms=duration, timeline_ms=start)
+        previous["duration_ms"] = 2000
+        music = {"path": "new.wav", "start_ms": 500, "end_ms": 2500, "length_ms": 5000}
+        features = {"beats": [260, 360, 980, 1200], "energy": [], "tempo": 120}
+        with patch("backend.film.audio_info", return_value={"path": music["path"], "length_ms": 5000}), \
+             patch("backend.film.music_features", return_value=features) as analyze:
+            changed = validate_film(change_audio(previous, music))
+            analyze.assert_called_once_with("new.wav", 500, 2500)
+            self.assertEqual([clip["timeline_ms"] for clip in changed["clips"]], [0, 260, 980])
+            untimed = change_audio({**previous, "snap": False}, {**music, "end_ms": 3500})
+            self.assertEqual([clip["duration_ms"] for clip in untimed["clips"]], [450, 1050, 1500])
+        for old, new in zip(previous["clips"], changed["clips"]):
+            keys = old.keys() - {"timeline_ms", "duration_ms"}
+            self.assertEqual({key: old[key] for key in keys}, {key: new[key] for key in keys})
+        self.assertEqual(changed["audio_analysis"], features)
+        self.assertEqual(changed["music"], music)
+        self.assertEqual(previous["clips"][1]["timeline_ms"], 300)
+
+    def test_change_audio_job_persists_trim_and_rejects_insufficient_time(self):
+        fixture = test_media.MediaTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        store = fixture.store
+        studio = Studio(store)
+        project = store.project()["id"]
+        previous = studio.save(project, self.generate({"mode": "exact", "target": 13}))
+        track = str(music_file(store.data / "replacement.wav", 4))
+        music = {"path": track, "start_ms": 200, "end_ms": 3200, "length_ms": 4000}
+        result = studio.task(project, "change-audio", {"music": music}, lambda *_: None)["edit"]
+        self.assertEqual(result["duration_ms"], 3000)
+        self.assertEqual([c["id"] for c in result["clips"]], [c["id"] for c in previous["clips"]])
+        self.assertEqual(studio.load(project, "travel"), result)
+        self.assertEqual(store.project(project)["settings"]["soundtrack_draft"]["path"], result["music"]["path"])
+        with self.assertRaisesRegex(ValueError, "Choose a longer music trim"):
+            studio.task(project, "change-audio", {"music": {**music, "end_ms": 400}}, lambda *_: None)
+        self.assertEqual(studio.load(project, "travel"), result)
 
     def test_approximate_and_locked_feasibility(self):
         for target in (20, 50, 100, 150, 200):

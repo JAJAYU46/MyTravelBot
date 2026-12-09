@@ -7,7 +7,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .book import export_book, generate_book, select_locked_still, validate_book
 from .core import atomic_json, canon, inside, sampling_date_range, sampling_focus
-from .film import (build_playback_preview, film_preferences, focus_warnings, generate_film,
+from .film import (build_playback_preview, change_audio, film_preferences, focus_warnings, generate_film,
                    render_film, resample_focused_film, shot_plan, trim_range, validate_film)
 from .media import inspect, media_rows, scan, timestamp
 from .sampling import analyze_library, focus_candidates
@@ -44,7 +44,7 @@ class Studio:
         if path.is_file():
             return validate_edit(json.loads(path.read_text(encoding="utf-8")))
 
-    def save(self, project, edit, destination=None):
+    def save(self, project, edit, destination=None, *, sync_soundtrack=False):
         with self.lock:
             state = self.store.project(project)
             edit["project_id"], edit["folders"] = project, state["folders"]
@@ -57,8 +57,12 @@ class Studio:
             if external and external.exists():
                 raise ValueError("A file already exists at this destination. Use a new name for Save As.")
             if edit["kind"] == "travel":
-                self.store.project(project, settings={"music_path": edit["music"]["path"],
-                                                      **({"shot_plan": edit["shot_plan"]} if "shot_plan" in edit else {})})
+                settings = {"music_path": edit["music"]["path"]}
+                if "shot_plan" in edit:
+                    settings["shot_plan"] = edit["shot_plan"]
+                if sync_soundtrack:
+                    settings["soundtrack_draft"] = edit["music"]
+                self.store.project(project, settings=settings)
             atomic_json(internal, edit)
             if external:
                 atomic_json(external, edit, exclusive=True)
@@ -306,6 +310,11 @@ class Studio:
                     result["warnings"].append(f"Expanded the layout to include all {len(required)} available film stills.")
                 result["edit"] = self.save(project, edit)
             return result
+        if action == "change-audio":
+            film = self.necessary(project, "travel")
+            edit = change_audio(film, options["music"], report)
+            report(2, 2, None)
+            return {"edit": self.save(project, edit, sync_soundtrack=True)}
         if action == "preview":
             return build_playback_preview(self.necessary(project, "travel"), store.cache, report,
                                           low=options.get("low_quality") is True)

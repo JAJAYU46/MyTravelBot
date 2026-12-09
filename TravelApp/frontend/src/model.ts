@@ -92,22 +92,27 @@ export function newClip(media: Media, duration: number): Clip {
     title: "", fit: "fit", transition: "cut", locked: true };
 }
 
+export function boundaryLimits(film: Film, index: number) {
+  const current = film.clips[index], next = film.clips[index + 1];
+  const minimum = Math.ceil(1000 / film.render.fps);
+  return { lower: current.timeline_ms + minimum, upper: next.timeline_ms + next.duration_ms - minimum };
+}
+
 export function adjustBoundary(film: Film, index: number, amount: number) {
   if (index < 0 || index >= film.clips.length - 1) return film;
-  const clips = film.clips.map(clip => ({ ...clip }));
-  const current = clips[index], next = clips[index + 1];
-  const minimum = Math.ceil(1000 / film.render.fps);
-  const lower = current.timeline_ms + minimum;
-  const upper = next.timeline_ms + next.duration_ms - minimum;
+  const { lower, upper } = boundaryLimits(film, index);
+  const current = film.clips[index], next = film.clips[index + 1];
   if (lower > upper) return film;
   let boundary = Math.max(lower, Math.min(upper, current.timeline_ms + amount));
+  if (boundary === next.timeline_ms) return film;
   if (film.snap) {
     const beats = film.audio_analysis.beats.filter(beat => beat >= lower && beat <= upper && Math.abs(beat - boundary) <= 175);
     if (beats.length) boundary = beats.reduce((near, beat) => Math.abs(beat - boundary) < Math.abs(near - boundary) ? beat : near);
   }
-  next.duration_ms += next.timeline_ms - boundary;
-  current.duration_ms = boundary - current.timeline_ms;
-  current.locked = next.locked = true;
+  if (boundary === next.timeline_ms) return film;
+  const clips = [...film.clips];
+  clips[index] = { ...current, duration_ms: boundary - current.timeline_ms, locked: true };
+  clips[index + 1] = { ...next, duration_ms: next.duration_ms + next.timeline_ms - boundary, locked: true };
   return { ...film, clips: place(clips) };
 }
 
